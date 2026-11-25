@@ -1,0 +1,15 @@
+{
+  "total_episodes": 7200,
+  "new_episodes": 5400,
+  "reused_lstm_episodes": 1800,
+  "route_sets_match": true,
+  "checkpoint_hashes_match": true,
+  "nonoracle_only": true,
+  "disk_only": true,
+  "tests_passed": 152,
+  "dqn_checkpoint_feature_checks": [
+    "direction_rnn",
+    "direction_gru",
+    "direction_tcn"
+  ]
+}

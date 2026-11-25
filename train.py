@@ -65,8 +65,9 @@ def fit_predictor(env_config: EnvConfig, config: TrainConfig, output_dir: Path):
         print(f"Goal filter: turn probabilities={metrics['turn_probabilities']}, "
               f"goal bias={metrics['goal_bias']:.3f}, "
               f"validation log-likelihood per move={metrics['validation_log_likelihood']:.4f}", flush=True)
-    elif config.prediction_model_type == "direction_lstm":
-        from uav_demo.direction_prediction import DirectionPredictor
+    elif config.prediction_model_type in ("direction_lstm", "direction_rnn", "direction_gru", "direction_tcn"):
+        from uav_demo.direction_networks import DIRECTION_NETWORKS
+        DirectionPredictor = DIRECTION_NETWORKS[config.prediction_model_type]
         print(f"Fitting {config.prediction_model_type} model on {len(groups['train'])} training routes...", flush=True)
         predictor, metrics = DirectionPredictor.fit(
             env_config, groups, epochs=config.prediction_epochs, seed=config.seed,

@@ -72,9 +72,9 @@ def restore_predictor(saved_predictor, device):
         elif saved_predictor.get("model_type") == "goal_filter":
             from .goal_inference import GoalFilterPredictor
             predictor = GoalFilterPredictor.from_state(saved_predictor)
-        elif saved_predictor.get("model_type") == "direction_lstm":
-            from .direction_prediction import DirectionPredictor
-            predictor = DirectionPredictor.from_state(saved_predictor, device=device)
+        elif saved_predictor.get("model_type") in ("direction_lstm", "direction_rnn", "direction_gru", "direction_tcn"):
+            from .direction_networks import DIRECTION_NETWORKS
+            predictor = DIRECTION_NETWORKS[saved_predictor["model_type"]].from_state(saved_predictor, device=device)
         elif saved_predictor.get("model_type") == "tcn":
             from .tcn_prediction import TCNPredictor
             from .sequence_prediction import prediction_device
