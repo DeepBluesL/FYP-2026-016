@@ -1,0 +1,36 @@
+{
+  "total_rows": 12000,
+  "unique_conditions": 30,
+  "routes_per_condition": 200,
+  "checkpoint_sha256": {
+    "var_0": "744582010ca3a0ea246f91428be2e428dd54652381ad0eae60827cc6039b1af6",
+    "rnn_0": "55a826704652bd1232683a2a9a15eabc00931ffe31323b2552ed2188152d95bc",
+    "rnn_1": "350c83fd7cc30c59f509d0f63a82945c0687c322849238445643e0fc09c94e25",
+    "rnn_2": "462cc9d59881c3db2a57a23cda3dbb08fdfe13fd8d3c146dedf1e2e7cee549f6",
+    "lstm_0": "ceae093d1ea7f611827875bf159e4c0312845bdb6f64da8c80e6fe5b3e4ef2cc",
+    "lstm_1": "e9d2c3e0a065cc0603a70ab57393d280f3559a3f4a85df345e63437043689ea5",
+    "lstm_2": "6675c3dad5a7f2e976458010f34b707be88bf97096d13fcc79942df506a0f0d9",
+    "gru_0": "5539d54c011236912bbdcc33892460a796d9da6c7de5f927146fa9b47589be62",
+    "gru_1": "37db69c53bb37ccedefd75f3f0a6e17476d8e13800b95a855c8f7983e3254810",
+    "gru_2": "da33eb0b2d4e628552a4847bc951501128d4112f4c8980459583da8493614f6a",
+    "tcn_0": "e617fa0dd403804694b4472f1dc45bbe35991f534a4c000d2a8b822b7cb366f5",
+    "tcn_1": "7bb1bf83a238306e313498e26f3f96377536b6f0eb387220e9e710441c4ba0b7",
+    "tcn_2": "d5d9f3136562c68eb455439312035921bf57c718b82bcf9d883f84e62986f6b9",
+    "direction_lstm_0": "c2ed740a02bcef8d0c9e01e87e673171538dcebdcd9440b607322ed9fdb2d9fe",
+    "direction_lstm_1": "4e71ca54553371740842409138b9dc9d53a59d33a8193a4dff2cd81a9b4d652f",
+    "direction_lstm_2": "45151c692c669a0abb1b165e670b5c792f50f39dad276882418ff65397d6290b",
+    "goal_filter_0": "cac66e2dd165d12e759ce715904725372c373ff22623f0b761569ca155497708"
+  },
+  "oracle_error_zero": true,
+  "controller": "step",
+  "delays": [
+    6,
+    8,
+    12
+  ],
+  "neural_seeds": [
+    0,
+    1,
+    2
+  ]
+}

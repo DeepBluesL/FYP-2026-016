@@ -1,0 +1,4 @@
+model,reference,delay,completion_delta,ci_low,ci_high
+goal_filter,direction_lstm,6,-0.37999999999999995,-2.0050416666666666,1.3201249999999984
+goal_filter,direction_lstm,8,-1.4966666666666666,-4.066708333333333,1.0684583333333313
+goal_filter,direction_lstm,12,-3.08,-6.81,0.5150416666666662
