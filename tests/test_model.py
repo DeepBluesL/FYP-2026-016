@@ -11,6 +11,11 @@ from uav_demo.model import QNetwork
 
 
 class NetworkTests(unittest.TestCase):
+    def test_algorithm_defaults_preserve_explicit_checkpoint_widths(self):
+        self.assertEqual(TrainConfig().hidden_sizes, (128, 128, 128))
+        self.assertEqual(TrainConfig(algorithm="ppo").hidden_sizes, (64, 64, 64))
+        self.assertEqual(TrainConfig(hidden_sizes=(64, 64, 64)).hidden_sizes, (64, 64, 64))
+
     def test_default_has_three_hidden_layers_and_leaky_relu(self):
         config = TrainConfig()
         inputs = 20
@@ -18,7 +23,7 @@ class NetworkTests(unittest.TestCase):
         linear_layers = [layer for layer in network.layers if isinstance(layer, nn.Linear)]
         activations = [layer for layer in network.layers if isinstance(layer, nn.LeakyReLU)]
         self.assertEqual([(layer.in_features, layer.out_features) for layer in linear_layers],
-                         [(inputs, 64), (64, 64), (64, 64), (64, 17)])
+                         [(inputs, 128), (128, 128), (128, 128), (128, 17)])
         self.assertEqual(len(activations), 3)
         self.assertTrue(all(layer.negative_slope == 0.01 for layer in activations))
         self.assertEqual(tuple(network(torch.zeros(4, inputs)).shape), (4, 17))

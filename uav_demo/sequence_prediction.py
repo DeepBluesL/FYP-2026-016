@@ -178,13 +178,17 @@ def fit_sequence_predictor(config, groups, model_type="lstm", epochs=20, seed=42
 
     best_loss = float("inf")
     best_state = None
+    history = []
+    best_epoch = 0
 
     for epoch in range(epochs):
         train_loss = run_epoch(model, config, groups["train"], optimizer,
                                batch_size=batch_size, generator=generator)
         validation_loss = run_epoch(model, config, groups["validation"], batch_size=batch_size)
 
+        history.append(validation_loss)
         if validation_loss < best_loss:
+            best_epoch = epoch + 1
             best_loss = validation_loss
             best_state = deepcopy(model.state_dict())
 
@@ -200,6 +204,8 @@ def fit_sequence_predictor(config, groups, model_type="lstm", epochs=20, seed=42
     metrics = {
         "model_type": model_type,
         "best_validation_mse": best_loss,
+        "best_epoch": best_epoch,
+        "validation_mse_by_epoch": history,
         "seed_groups": groups,
         "learning_rate": learning_rate,
         "batch_size": batch_size,

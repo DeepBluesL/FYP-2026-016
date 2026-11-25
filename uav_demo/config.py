@@ -86,7 +86,7 @@ class TrainConfig:
     epsilon_end: float = 0.05
     epsilon_decay_steps: int = 60_000
 
-    hidden_sizes: tuple[int, ...] = (64, 64, 64)  # 每个元素定义一个隐藏层的宽度
+    hidden_sizes: tuple[int, ...] | None = None  # 每个元素定义一个隐藏层的宽度
     activation: str | None = None  # 未指定时，PPO 使用 tanh，DQN 使用 leaky_relu
     leaky_relu_slope: float = 0.01
     seed: int = 42
@@ -142,6 +142,8 @@ class TrainConfig:
                 or self.use_motion_prediction and self.prediction_model_type == "oracle")
 
     def __post_init__(self):
+        if self.hidden_sizes is None:
+            self.hidden_sizes = (128, 128, 128) if self.algorithm == "dqn" else (64, 64, 64)
         if self.rule_source not in ("linear", "predictor", "oracle"):
             raise ValueError("Unknown rule_source")
         if self.rule_source == "predictor" and not self.use_motion_prediction:

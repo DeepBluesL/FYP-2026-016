@@ -369,7 +369,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--log-every", type=int, default=defaults.log_every)
     parser.add_argument(
-        "--hidden-sizes", type=int, nargs="+", default=defaults.hidden_sizes,
+        "--hidden-sizes", type=int, nargs="+", default=None,
         help="DQN 与 PPO 共用的隐藏层宽度，例如 64 64 64",
     )
     parser.add_argument("--activation", choices=ACTIVATION_NAMES, default=defaults.activation,
@@ -424,7 +424,7 @@ def main():
         episodes=args.episodes, seed=args.seed, device=args.device,
         eval_every=args.eval_every, eval_episodes=args.eval_episodes,
         learning_starts=args.learning_starts, batch_size=args.batch_size,
-        log_every=args.log_every, hidden_sizes=tuple(args.hidden_sizes),
+        log_every=args.log_every, hidden_sizes=tuple(args.hidden_sizes) if args.hidden_sizes else None,
         activation=args.activation, leaky_relu_slope=args.leaky_relu_slope,
         use_motion_prediction=not args.no_motion_prediction,
         prediction_routes=args.prediction_routes, prediction_epochs=args.prediction_epochs,

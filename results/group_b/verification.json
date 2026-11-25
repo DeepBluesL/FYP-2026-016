@@ -1,0 +1,50 @@
+{
+  "episodes": 6000,
+  "routes_per_condition": 200,
+  "route_sets_match": true,
+  "shared_checkpoint_across_delays": true,
+  "training": [
+    {
+      "model": "direction_lstm",
+      "seed": 0,
+      "best_epoch": 50,
+      "training_seconds": 5.097083900000143,
+      "parameter_count": 77124
+    },
+    {
+      "model": "direction_lstm",
+      "seed": 1,
+      "best_epoch": 49,
+      "training_seconds": 4.915654800002812,
+      "parameter_count": 77124
+    },
+    {
+      "model": "direction_lstm",
+      "seed": 2,
+      "best_epoch": 50,
+      "training_seconds": 4.912541400000919,
+      "parameter_count": 77124
+    },
+    {
+      "model": "lstm",
+      "seed": 0,
+      "best_epoch": 50,
+      "training_seconds": 151.71888520000357,
+      "parameter_count": 76482
+    },
+    {
+      "model": "lstm",
+      "seed": 1,
+      "best_epoch": 48,
+      "training_seconds": 149.97073470000032,
+      "parameter_count": 76482
+    },
+    {
+      "model": "lstm",
+      "seed": 2,
+      "best_epoch": 50,
+      "training_seconds": 149.86118910000368,
+      "parameter_count": 76482
+    }
+  ]
+}
