@@ -42,9 +42,62 @@ class RuleFeatureTests(unittest.TestCase):
         self.assertEqual(int(np.argmax(onehot)), expected)
         self.assertEqual(features.size, encode_observation(observation, config).size + 17)
 
-    def test_rule_prior_requires_rule_feature(self):
-        with self.assertRaises(ValueError):
-            DQNAgent(18, GridWorldEnv.action_count, TrainConfig(rule_prior=5.0), env_config=EnvConfig())
+    def test_prior_without_rule_input_preserves_features_and_checkpoint(self):
+        import tempfile
+        from pathlib import Path
+        import torch
+        from deploy.policy import Policy
+        config = EnvConfig(observation_delay=2)
+        env = GridWorldEnv(config)
+        observation, _ = env.reset(seed=7)
+        for _ in range(4):
+            observation, *_ = env.step(0)
+        train = TrainConfig(use_motion_prediction=False, rule_prior=1000.0, hidden_sizes=(8,))
+        agent = DQNAgent(18, env.action_count, train, env_config=config)
+        features = agent._features(observation)
+        np.testing.assert_array_equal(features, encode_observation(observation, config))
+        self.assertEqual(agent.network_input_size, 18)
+        action = agent.rule_action(observation)
+        self.assertEqual(agent.choose_action(observation, mask=env.valid_action_mask()), action)
+        tensor = torch.from_numpy(features)
+        with torch.no_grad():
+            raw = agent.online(tensor)
+            expected = raw - 1000.0
+            expected[action] = raw[action]
+            torch.testing.assert_close(agent._q(agent.online, tensor, action), expected)
+        root = Path('outputs/tests'); root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            path = Path(folder)/'prior.pt'
+            agent.save(path, config)
+            policy = Policy(path)
+            np.testing.assert_array_equal(policy.agent._features(observation), features)
+            with torch.no_grad():
+                torch.testing.assert_close(policy.agent._q(policy.agent.online, tensor, action), expected)
+            self.assertEqual(policy.act(observation), action)
+
+    def test_separate_prior_enters_double_dqn_target_without_entering_network(self):
+        import torch
+        config = EnvConfig()
+        env = GridWorldEnv(config)
+        observation, _ = env.reset(seed=7)
+        agent = DQNAgent(18, env.action_count,
+            TrainConfig(use_motion_prediction=False, rule_prior=2.0, gamma=0.5,
+                        batch_size=2, hidden_sizes=(8,)), env_config=config)
+        with torch.no_grad():
+            for network in (agent.online, agent.target):
+                for parameter in network.parameters(): parameter.zero_()
+            # Prior changes online choice from action 0 to action 1.
+            agent.online.layers[-1].bias[0] = 1.0
+            agent.target.layers[-1].bias[1] = 4.0
+        features = agent._features(observation)
+        mask = np.ones(env.action_count, dtype=bool)
+        agent.remember(observation, 2, 1.0, observation, False, mask)
+        self.assertEqual(agent.replay.items[0][-1], agent.rule_action(observation))
+        agent.replay.items.clear()
+        agent.replay.add(features, 2, 1.0, features, False, mask, next_rule_action=1)
+        agent.replay.add(features, 2, 1.0, features, True, mask, next_rule_action=1)
+        # Targets 1 + .5*4 = 3 and terminal 1; fitted raw Q(action 2)=0.
+        self.assertAlmostEqual(agent.update(), 1.5, places=6)
 
     def test_large_rule_prior_makes_untrained_agent_follow_rule(self):
         config = EnvConfig(observation_delay=2)

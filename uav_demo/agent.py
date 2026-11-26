@@ -40,7 +40,7 @@ class ReplayBuffer:
     def __len__(self):
         return len(self.items)
 
-    def add(self, observation, action, reward, next_observation, done, next_mask):
+    def add(self, observation, action, reward, next_observation, done, next_mask, next_rule_action=None):
         transition = (
             np.array(observation, dtype=np.float32, copy=True),
             int(action),
@@ -49,6 +49,8 @@ class ReplayBuffer:
             bool(done),
             np.array(next_mask, dtype=bool, copy=True),
         )
+        if next_rule_action is not None:
+            transition += (int(next_rule_action),)
         if len(self.items) < self.capacity:
             self.items.append(transition)
         else:
@@ -199,7 +201,8 @@ class DQNAgent(ObservationAgent):
         # rule_prior > 0：选动作和下一步目标中加入外推规则先验（规则动作 0、其余 −rule_prior），
         # 被拟合的 Q 不含先验，偏离规则的代价在训练中持续存在（参考残差 Q 学习）。
         self._rule_slice = (feature_slice(config.observation_features, "rule_action")
-                            if config.rule_prior > 0 else None)
+                            if config.rule_prior > 0 and "rule_action" in config.observation_features else None)
+        self._separate_rule = config.rule_prior > 0 and self._rule_slice is None
 
         self.rng = np.random.default_rng(config.seed)
         network_options = {
@@ -236,21 +239,23 @@ class DQNAgent(ObservationAgent):
             return int(self.rng.choice(np.flatnonzero(mask)))
         with torch.no_grad():
             inputs = torch.as_tensor(self._features(observation), dtype=torch.float32, device=self.device)
-            q_values = self._q(self.online, inputs).cpu().numpy()
+            q_values = self._q(self.online, inputs,
+                self.rule_action(observation) if self._separate_rule else None).cpu().numpy()
         return int(np.argmax(np.where(mask, q_values, -np.inf)))
 
     def remember(self, observation, action, reward, next_observation, done, next_mask):
         self.replay.add(self._features(observation), action, reward,
-                        self._features(next_observation), done, next_mask)
+                        self._features(next_observation), done, next_mask,
+                        self.rule_action(next_observation) if self._separate_rule else None)
         self.environment_steps += 1
 
     def update(self) -> float | None:
         """每调用一次最多执行一次梯度更新，频率由主训练循环控制。"""
         if len(self.replay) < self.config.batch_size:
             return None
-        observations, actions, rewards, next_observations, dones, next_masks = self.replay.sample(
-            self.config.batch_size
-        )
+        batch = self.replay.sample(self.config.batch_size)
+        observations, actions, rewards, next_observations, dones, next_masks = batch[:6]
+        next_rules = batch[6] if self._separate_rule else None
         observations = torch.as_tensor(observations, dtype=torch.float32, device=self.device)
         next_observations = torch.as_tensor(next_observations, dtype=torch.float32, device=self.device)
         actions = torch.as_tensor(actions, dtype=torch.long, device=self.device)
@@ -261,8 +266,8 @@ class DQNAgent(ObservationAgent):
         fitted = self.online(observations)
         predicted = fitted.gather(1, actions[:, None]).squeeze(1)
         with torch.no_grad():
-            next_actions = self._q(self.online, next_observations).masked_fill(~next_masks, -torch.inf).argmax(dim=1)
-            next_q = self._q(self.target, next_observations).gather(1, next_actions[:, None]).squeeze(1)
+            next_actions = self._q(self.online, next_observations, next_rules).masked_fill(~next_masks, -torch.inf).argmax(dim=1)
+            next_q = self._q(self.target, next_observations, next_rules).gather(1, next_actions[:, None]).squeeze(1)
             # horizon 是任务的一部分，terminated 和 truncated 都不再 bootstrap。
             next_q = torch.where(dones, torch.zeros_like(next_q), next_q)
             expected = rewards + self.config.gamma * next_q
@@ -276,11 +281,17 @@ class DQNAgent(ObservationAgent):
             self.target.load_state_dict(self.online.state_dict())
         return float(loss.item())
 
-    def _q(self, network, features):
-        """用于选动作和下一步目标的 Q 值；启用 rule_prior 时加上规则先验（规则 one-hot 位于特征向量中）。"""
+    def _q(self, network, features, rule_actions=None):
+        """用于选动作和下一步目标的 Q 值；启用 rule_prior 时加上规则先验（规则可来自输入特征或独立回放字段）。"""
         q = network(features)
-        if self._rule_slice is not None:
-            onehot = features[..., self._rule_slice]
+        if self.config.rule_prior > 0:
+            if self._rule_slice is not None:
+                onehot = features[..., self._rule_slice]
+            else:
+                if rule_actions is None:
+                    raise ValueError("Rule actions are required for a prior without rule input")
+                indices = torch.as_tensor(rule_actions, dtype=torch.long, device=q.device)
+                onehot = torch.nn.functional.one_hot(indices, self.action_count).to(q.dtype)
             # log 概率形式：规则动作 0，其余 −rule_prior；用扣分而非加分，避免按步累积正奖励。
             q = q + self.config.rule_prior * (onehot - 1)
         return q

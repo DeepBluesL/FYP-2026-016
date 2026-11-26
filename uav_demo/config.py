@@ -119,7 +119,7 @@ class TrainConfig:
     prediction_steps: tuple[int, ...] = (4, 8, 12)
     # >0 时启用外推规则先验：Q 值上规则动作 0、其余动作 −rule_prior（log 概率形式），
     # 被拟合的 Q 不含先验，先验只进入动作选择和下一步目标，偏离规则持续有代价（参考残差 Q 学习）。
-    # 需在 observation_features 中加入 rule_action。
+    # rule_action 可选：缺省时规则动作单独用于先验，不进入网络输入。
     rule_prior: float = 0.0
     algorithm: str = "dqn"
     rollout_steps: int = 1024
