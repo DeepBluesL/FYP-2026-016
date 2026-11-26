@@ -1,0 +1,9 @@
+{
+  "code_commit": "df984ff",
+  "source_weights": "outputs/group_b",
+  "prediction_training": "B: 50 epochs, seeds 0/1/2; no new training in D",
+  "smoke_routes": 9,
+  "full_routes": 4200,
+  "controller_episodes": 8400,
+  "step_results_match_group_c": true
+}

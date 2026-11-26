@@ -1,0 +1,15 @@
+{
+  "rows": 8400,
+  "conditions": 18,
+  "hashes": {
+    "outputs\\group_b\\lstm_0.pt": "ceae093d1ea7f611827875bf159e4c0312845bdb6f64da8c80e6fe5b3e4ef2cc",
+    "outputs\\group_b\\lstm_1.pt": "e9d2c3e0a065cc0603a70ab57393d280f3559a3f4a85df345e63437043689ea5",
+    "outputs\\group_b\\lstm_2.pt": "6675c3dad5a7f2e976458010f34b707be88bf97096d13fcc79942df506a0f0d9",
+    "outputs\\group_b\\direction_lstm_0.pt": "c2ed740a02bcef8d0c9e01e87e673171538dcebdcd9440b607322ed9fdb2d9fe",
+    "outputs\\group_b\\direction_lstm_1.pt": "4e71ca54553371740842409138b9dc9d53a59d33a8193a4dff2cd81a9b4d652f",
+    "outputs\\group_b\\direction_lstm_2.pt": "45151c692c669a0abb1b165e670b5c792f50f39dad276882418ff65397d6290b"
+  },
+  "unique_route_keys": true,
+  "routes_per_seed": 200,
+  "uses_true_future": false
+}
