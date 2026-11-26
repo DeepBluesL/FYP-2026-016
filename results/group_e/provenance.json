@@ -1,0 +1,20 @@
+{
+  "training_code_commit": "df984ff",
+  "training_runs": 54,
+  "environment_steps_per_run": 600000,
+  "total_environment_steps": 32400000,
+  "test_episodes": 10800,
+  "reused_rule_episodes": 600,
+  "training_seeds": [
+    0,
+    1,
+    2
+  ],
+  "test_routes_per_delay": 200,
+  "tests_passed": 153,
+  "legacy_checkpoints_compared": 6,
+  "legacy_feature_and_output_max_difference": 0,
+  "smoke_training_runs": 18,
+  "smoke_test_episodes": 36,
+  "uses_true_future": false
+}

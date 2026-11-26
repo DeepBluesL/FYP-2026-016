@@ -58,6 +58,38 @@ def main():
                 assert metadata['hidden_sizes']==[128]*3 and metadata['activation']=='leaky_relu'
                 assert not metadata['uses_true_future']
             assert r['checkpoint_sha256']==hashes[str(path)]
+    if args.group=='e':
+        training=[]
+        for metadata_path in sorted(root.glob('E*_metadata.json')):
+            meta=json.loads(metadata_path.read_text())
+            tag=metadata_path.name.removesuffix('_metadata.json')
+            model_folder=Path('outputs/group_e')/tag
+            validations=list(csv.DictReader((model_folder/'eval.csv').open()))
+            assert [int(r['environment_steps']) for r in validations]==list(range(10000,600001,10000))
+            scores=[float(r['success_rate']) for r in validations]
+            train_rows=list(csv.DictReader((model_folder/'training.csv').open()))
+            assert int(train_rows[-1]['environment_steps'])==600000
+            timing=json.loads((model_folder/'timing.json').read_text())
+            training.append(dict(case=meta['case'],delay=meta['delay'],train_seed=meta['train_seed'],
+                environment_steps=600000,episodes=len(train_rows),
+                selected_environment_steps=meta['selected_environment_steps'],
+                training_seconds=timing['training_seconds'],base_dimension=meta['base_dimension'],
+                network_input_dimension=meta['network_input_dimension'],
+                parameter_count=meta['parameter_counts']['online'],
+                budget_mean_validation_success=mean(scores),
+                early_validation_success_100k=mean(scores[:10]),
+                late_validation_success_100k=mean(scores[-10:]),
+                final_validation_success=scores[-1]))
+        assert len(training)==54
+        write_csv(root/'training_summary.csv',training)
+        learning=[]
+        for case in ['E1','E2','E3','E4','E5','E3_h3']:
+            for delay in [6,8,12]:
+                items=[r for r in training if r['case']==case and r['delay']==delay]
+                fields=['budget_mean_validation_success','early_validation_success_100k',
+                        'late_validation_success_100k','final_validation_success','training_seconds']
+                learning.append(dict(case=case,delay=delay,**{key:mean(r[key] for r in items) for key in fields}))
+        write_csv(root/'learning_summary.csv',learning)
     summaries=[];seed_summaries=[]
     for (condition,delay),items in grouped.items():
         expected={''} if condition.startswith('linear_') else {'0','1','2'}
