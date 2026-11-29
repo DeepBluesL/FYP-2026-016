@@ -1,74 +1,175 @@
 # UAV Path Planning for Dynamic Target Tracking and Sensing
 
-[Paired integration experiments, results and reproduction commands](results/integration/REPORT.md)
-
 **English** | [简体中文](README.zh-CN.md)
 
-A GridWorld research project combining vehicle motion prediction with Double DQN for UAV tracking, sensing, and navigation. Current implementation: November 9, 2026.
+A GridWorld research project integrating vehicle prediction, UAV tracking and rendezvous planning, and reinforcement learning. The `integrate` branch combines both development versions and provides paired experiments on prediction networks, sensing-aware target selection, controllers, and Double DQN inputs and rule priors.
 
-## Current behavior
+**Updated November 29, 2026.** Experiments A–E are complete at delays **6, 8, and 12**, with **200 shared test routes** per condition. Neural methods use **three training seeds**. Group E contains **54 Double DQN training runs**, each with **600,000 environment steps**, followed by **10,800 test episodes**.
 
-- A 50×50 obstacle-free grid by default, with 17 UAV actions: hover and eight directions at two step sizes.
-- Fixed or randomly generated vehicle routes, delayed position reports, and consecutive or cumulative sensing.
-- Vehicle observations contain received history as `car_history=((measurement_time, (x, y)), …)`. No explicit vehicle displacement is passed to the policy. Before the first report, history is empty and `has_observation=False`.
-- Default DQN observations have 18 dimensions; three predicted positions add six features. UAV state and sensing progress remain available.
-- RNN, LSTM, and GRU predictors share a single implementation. Default architecture: input `(x,y,time)` → one 256-unit recurrent layer → Linear(256,128) → ReLU → Linear(128,2).
-- The original MLP, greedy pursuit, motion extrapolation, predictive planning, and Oracle heuristic remain in the codebase. MLP and extrapolation infer motion from received history.
+## Implemented functionality
 
-## Route data and training
+- **Environment:** 50×50 grid; 17 UAV actions (hover and eight directions at two step sizes); delayed vehicle reports; fixed/random routes; consecutive/cumulative sensing; automatic return after collection.
+- **Predictors:** linear, VAR, coordinate RNN/LSTM/GRU/TCN, direction-probability RNN/LSTM/GRU/TCN, goal filtering, and Oracle diagnostics. Original MLP and heuristic interfaces are retained.
+- **Independent choices:** prediction model, probability-to-target selection (`mode` or sensing-radius `disk`), and controller. Step tracking follows the next-step target; `PredictivePlanner` selects a rendezvous point from a multi-step forecast and supports early arrival and waiting. Direct pursuit of the latest report is the baseline.
+- **Learning:** Double DQN and PPO share `ObservationAgent`. DQN defaults to three 128-unit hidden layers with LeakyReLU; PPO retains its three 64-unit layers and tanh. Training supports environment-step budgets, validation-based checkpoint selection, and separate test seeds.
+- **Evaluation and deployment:** per-route metrics, forecast error and radius-hit rate, JSON replays, PNG/GIF visualization, and checkpoint-based deployment through `deploy/policy.py`.
 
-The predictor uses 1,000 route seeds by default (`100000..100999`), shuffled into 800 training, 100 validation, and 100 test seeds before route generation. Each sample is a complete route, including stationary frames; there are no sliding windows. Routes are regenerated on demand, without storing all trajectories.
+## A–E experiment results
 
-Training uses batches of 32 complete routes, retains the final partial batch, and shuffles training routes. At each timestep a unidirectional network predicts the next position. Validation selects the best checkpoint using normalized one-step position MSE. The predictor test group is reserved and is not automatically evaluated by the training entrypoint. Multi-step rollout accuracy and downstream task performance require separate evaluation.
+All tables show **mean task completion steps (task success rate)**. Failure counts as 150 steps. Task success means collecting for five consecutive steps and reaching the UAV destination. The shared setting uses random vehicle routes, sensing radius 2, automatic return, and test seeds `3000000–3000199`.
 
-The total predictor route count is independent of DQN episode count. Its seed range must not overlap DQN training/validation or final system evaluation routes. `config.json` records configuration; `prediction_metrics.json` records actual seed groups, training settings, and validation MSE.
+Neural predictors train for 50 epochs on 800 routes, with 100 validation routes and 100 internal holdout routes; initialization seeds are 0, 1, and 2. Probability methods sample 2,000 trajectories with sampling seed 0. Neural results average the three trained models over the same 200 test routes. Ordinary methods use received delayed reports; Oracle is reported separately with true future positions. Goal filtering uses destination labels during fitting and infers destinations from delayed reports at inference.
 
-## Install and run
+### A — Direction-probability network architecture
 
-Install a PyTorch build appropriate for the target machine, then install project dependencies:
+RNN, LSTM, GRU, and TCN use the same prediction task, disk selection, and step controller, with approximately 76,000–77,000 parameters.
+
+| Method | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| RNN | 60.1 (98.7%) | 74.3 (92.7%) | 106.8 (62.8%) |
+| LSTM | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| GRU | 60.4 (98.2%) | 73.8 (93.2%) | 108.9 (61.7%) |
+| TCN | 60.5 (98.3%) | 75.1 (92.5%) | 104.9 (66.5%) |
+
+The four networks produce close task results. At d=12, TCN has the lowest mean completion time, 104.9 steps, and the highest success rate, 66.5%. Across this experiment, the effect of changing the network is smaller than the target-selection gains in B. [Configuration and paired results](results/group_a/REPORT.md).
+
+### B — Coordinate prediction, direction probabilities, and disk selection
+
+| Method | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| Linear | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| Coordinate LSTM | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| Direction LSTM + mode | 69.7 (93.2%) | 89.1 (81.3%) | 117.0 (49.7%) |
+| Direction LSTM + disk | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+
+Direction-probability prediction improves task performance over coordinate LSTM in this setting. Switching from mode to disk on **the same prediction samples** reduces mean completion time by **8.95, 14.48, and 10.39 steps**, and raises success by **5.00, 12.00, and 15.17 percentage points**. Selecting the area the sensor can cover makes the probability forecast more useful for collection. [Full comparison](results/group_b/REPORT.md).
+
+### C — Vehicle predictors under the same step controller
+
+| Method | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| Latest report | 141.4 (13.5%) | 143.0 (10.5%) | 149.2 (1.5%) |
+| Linear | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| VAR | 114.2 (47.5%) | 130.6 (28.5%) | 145.0 (8.5%) |
+| Coordinate RNN | 106.4 (57.2%) | 125.1 (32.7%) | 140.8 (13.8%) |
+| Coordinate LSTM | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| Coordinate GRU | 101.5 (68.5%) | 116.0 (48.3%) | 136.3 (20.5%) |
+| Coordinate TCN | 93.5 (73.5%) | 113.1 (50.7%) | 134.1 (23.8%) |
+| Direction LSTM + disk | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| Goal filter + disk | 60.3 (97.5%) | 73.2 (94.0%) | 103.5 (70.5%) |
+
+Direction LSTM + disk and goal filtering achieve the strongest results in this pure-rule comparison. Coordinate TCN leads the coordinate networks; linear prediction is also an effective baseline. Prediction quality is measured both by position error and by sensing-radius hit rate: at d=12, coordinate GRU has a 6.24-cell mean error and 7.13% radius-hit rate, while direction LSTM + disk has 6.73 cells and 24.54%, respectively. The radius metric helps explain their task success rates of 20.5% and 64.8%.
+
+**Oracle diagnostic:** using the true next position with the same step controller gives 100% task success and mean completion times of 37.6 / 40.0 / 45.0 steps. [Predictor results and metrics](results/group_c/REPORT.md).
+
+### D — Step tracking versus early rendezvous
+
+Both controllers receive the same forecast covering the current time through 34 future steps. Step tracking uses t+1; the original rendezvous planner uses the forecast sequence to select and wait at a meeting point.
+
+| Method | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| Linear / step tracking | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| Linear / rendezvous | 76.8 (91.0%) | 98.4 (72.0%) | 130.4 (34.5%) |
+| Coordinate LSTM / step tracking | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| Coordinate LSTM / rendezvous | 126.4 (35.8%) | 134.0 (24.8%) | 140.3 (15.8%) |
+| Direction LSTM + disk / step tracking | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| Direction LSTM + disk / rendezvous | 102.4 (70.3%) | 112.1 (58.3%) | 124.8 (41.5%) |
+
+With linear prediction, rendezvous reduces average completion time by **4.63 / 8.55 / 2.49 steps**, with success gains of **5.0 / 9.5 / 5.0 percentage points**. For both LSTM pipelines, step tracking achieves faster completion and higher success. The results give a practical controller pairing: linear works well with the original rendezvous planner, while the tested LSTM forecasts work better with next-step tracking. [Paired results and replays](results/group_d/REPORT.md).
+
+### E — Double DQN forecast inputs and rule priors
+
+All conditions use linear prediction, the same step rule, three 128-unit LeakyReLU hidden layers, and 600,000 environment steps per seed. Validation runs every 10,000 steps on 50 routes and selects the checkpoint for independent testing.
+
+| Condition | Forecast horizons | Rule action as input | Rule prior | Input dimensions |
+|---|---|---|---:|---:|
+| E1 | None | No | 0 | 18 |
+| E2 | (1,) | No | 0 | 20 |
+| E3 | (1,) | Yes | 0 | 37 |
+| E4 | (1,) | Yes | 0.1 | 37 |
+| E5 | (1,) | No | 0.1 | 20 |
+| E3_h3 | (4,8,12) | Yes | 0 | 41 |
+
+| Method | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| E1 base inputs | 60.2 (87.2%) | 87.8 (58.8%) | 115.2 (37.0%) |
+| E2 + forecast | 46.7 (96.8%) | 51.0 (94.8%) | 81.7 (72.3%) |
+| E3 + rule action | 43.6 (99.0%) | 51.6 (95.5%) | 74.9 (82.0%) |
+| E4 E3 + prior 0.1 | 44.0 (99.5%) | 51.7 (96.5%) | 71.4 (86.3%) |
+| E5 E2 + prior 0.1 | 43.0 (98.2%) | 52.5 (96.3%) | 74.2 (81.0%) |
+| E3_h3 E3 with horizons (4,8,12) | 44.0 (98.3%) | 52.9 (96.3%) | 72.2 (83.3%) |
+
+Adding forecast positions (E2 versus E1) reduces mean completion time by **13.53 / 36.78 / 33.49 steps**. Rule-action inputs provide further gains at d=6 and d=12. With identical inputs, E4 versus E3 shows the clearest rule-prior benefit in **early learning**: mean validation success over the first 100,000 steps rises by **16.20 / 20.87 / 13.53 percentage points**. The final d=12 test success is 86.3% for E4 and 82.0% for E3; their average task times are 71.4 and 74.9 steps.
+
+At d=12, E4 completes collection in 87.8% of episodes, with a mean collection time of 43.1 steps among episodes that collect successfully. The pure-rule linear baseline completes the full task in 29.5% of episodes with a 132.9-step mean. These are whole-policy comparisons: the rule waits for the first report, while DQN can act using learned route patterns before it arrives.
+
+![Double DQN validation learning curves](results/group_e/validation_curves.png)
+
+Curves show the three-seed mean; shading spans the minimum and maximum seed values. [E report](results/group_e/REPORT.md) · [Learning summary](results/group_e/learning_summary.csv) · [Training records](results/group_e/training_summary.csv).
+
+### Result files and evaluation metrics
+
+Each group publishes `summary.csv`, `paired_summary.csv`, `paired_routes.csv`, and its experiment report under `results/group_a` through `results/group_e`. They record task success, collection success, collection completion time, total task steps, and paired route differences. Collection time averages episodes with successful collection; total task steps include all episodes. Paired 95% intervals use 10,000 route-bootstrap samples after averaging model-seed differences within each route.
+
+## Observation and checkpoint interfaces
+
+`ObservationAgent` encodes the shared base features in this order:
+
+```text
+uav_pos, uav_speed, uav_goal, car_pos, time, sensing_progress,
+sensing_complete, sensing_failed, relative_car, relative_uav_goal,
+car_move_phase, observation_age, has_observation
+```
+
+These fields occupy 18 dimensions. Optional `rule_action` adds a 17-dimensional one-hot vector; each forecast horizon adds two relative-position features. The rule always tracks t+1, while network horizons can independently be `(1,)` or `(4,8,12)`. E5 stores rule actions separately in replay for the DQN prior. A nonzero rule prior applies to DQN; both algorithms support rule-action observations.
+
+Forecasts are aligned with report timestamps: at current step 20, a last report from step 12 requires a nine-step prediction to target step 21. Run metadata records feature order, dimensions, horizons, rule source/prior, hidden widths, activation, training steps, and true-future-information usage.
+
+Current DQN checkpoints use format v9; loaders restore saved configurations and supported legacy semantics. Six compatibility fixtures cover main PPO, main DQN, spec-format DQN, and bundled v7 weights. Fixed-observation feature vectors and model outputs match their original implementations with maximum absolute difference **0**. [Compatibility records](results/group_e/compatibility.json).
+
+## Reproduce the experiments
+
+Install a PyTorch build suited to your machine, then run from the repository root. B supplies shared predictor weights; C supplies the reference route results used by D and E. The recorded neural-predictor runs use CUDA on an RTX 5090 D; DQN runs on CPU.
 
 ```powershell
 python -m pip install -r requirements.txt
-python train.py --prediction-model-type lstm --prediction-learning-rate 0.001 --prediction-batch-size 32 --prediction-device auto --observation-delay 3 --output-dir outputs/lstm
-python evaluate.py --checkpoint outputs/lstm/best_model.pt --policy dqn --episodes 100 --output-dir outputs/test_lstm
-python demo.py --checkpoint outputs/lstm/best_model.pt --policy dqn --output-dir outputs/demo_lstm
+$env:MKL_THREADING_LAYER='SEQUENTIAL'
+
+python -m experiments.group_b
+python -m experiments.summarize_group_b
+python -m experiments.group_a
+python -m experiments.summarize_group_a
+python -m experiments.group_c
+python -m experiments.summarize_group_c
+python -m experiments.group_d
+python -m experiments.summarize_groups_de d
+python -m experiments.group_e --workers 3
+python -m experiments.summarize_groups_de e
+python -m experiments.plot_group_e
 ```
 
-Change `--prediction-model-type` to `rnn` or `gru` for comparisons. All predictor options are independent of DQN settings:
 
-| Option | Default | Meaning |
-|---|---|---|
-| `--prediction-routes` | 1000 | Total routes across the three groups |
-| `--prediction-seed` | 100000 | First route seed |
-| `--prediction-split-seed` | 42 | Seed controlling group assignment |
-| `--prediction-learning-rate` | 0.001 | Adam learning rate |
-| `--prediction-batch-size` | 32 | Complete routes per batch |
-| `--prediction-device` | auto | Prefer CUDA, otherwise CPU; explicit cpu/cuda also supported |
-| `--prediction-hidden-size` | 256 | Recurrent width |
-| `--prediction-head-size` | 128 | Output-head hidden width |
-| `--prediction-num-layers` | 1 | Recurrent depth |
-| `--prediction-epochs` | 20 | Predictor training epochs |
-| `--prediction-steps` | 4 8 12 | Forecast offsets from the current decision time |
+Groups A, C, D, and E also accept `--smoke` for small runs. Models and training logs are written to `outputs/`; published result tables and replays live in `results/`. To evaluate and replay one E4 checkpoint after training:
 
-DQN device selection remains separate (`--device`, default CPU). `--no-motion-prediction` disables forecast features; `--policy predictive` selects predictive planning in evaluation/demo. Forecasting adds report age to requested horizons exactly once. Outputs are stored under `outputs/`.
+```powershell
+python evaluate.py --policy dqn --checkpoint outputs/group_e/E4_d12_s0/best_model.pt --episodes 200 --output-dir outputs/e4_eval
+python demo.py --policy dqn --checkpoint outputs/group_e/E4_d12_s0/best_model.pt --seed 3000000 --no-gif --output-dir outputs/e4_replay
+python -m unittest discover -s tests -q
+```
 
-## Code map
 
-| File | Responsibility |
+## Code map and completed validation
+
+| Entry | Role |
 |---|---|
-| `uav_demo/prediction_data.py` | Seed splits and complete-route generation |
-| `uav_demo/sequence_prediction.py` | Networks, route batching, training, rollout, serialization |
-| `uav_demo/prediction.py` | Original MLP and shared forecast adapter |
-| `uav_demo/environment.py`, `observation.py` | Delayed observations and feature encoding |
-| `uav_demo/config.py`, `train.py` | Configuration, seed checks, training entrypoint |
-| `uav_demo/agent.py` | Double DQN and predictor checkpoint loading |
-| `evaluate.py`, `demo.py` | Evaluation and visualization |
-| `deploy/policy.py` | Simulator-facing policy and report builder |
+| `uav_demo/environment.py`, `observation.py` | Environment, delayed reports, shared features |
+| `uav_demo/prediction.py`, `sequence_prediction.py` | Forecast adapter and coordinate sequence models |
+| `uav_demo/predictive_planner.py` | Multi-step rendezvous planning |
+| `uav_demo/agent.py`, `ppo.py` | Double DQN and PPO |
+| `train.py`, `evaluate.py`, `demo.py` | Training, independent evaluation, replay |
+| `experiments/group_a.py` … `group_e.py` | Paired experiment protocols |
+| `deploy/policy.py` | Deployment loading and policy inference |
 
-## Compatibility and validation
+The completed E validation contains **153 passing tests**, six legacy compatibility checks, and deployment/evaluation action and legal-mask agreement for the first test route of all 54 trained models. Training, validation selection, evaluation, replay, and deployment loading have been exercised for DQN and PPO; A–E focuses on predictors, rules, and DQN. [Test log](results/group_e/tests.log) · [Result verification](results/group_e/verification.json) · [Deployment guide](deploy/README.md).
 
-Checkpoint format is now **v9**. Earlier checkpoints require retraining; bundled legacy deployment weights and reference results are not current-model benchmarks. No new long training run or RNN/LSTM/GRU performance comparison has been completed. The local environment has CPU-only PyTorch, so actual CUDA execution remains unverified.
-
-Tests can be run explicitly with `python -m unittest discover -s tests -q`. No tests were run as part of this documentation update.
-
-Historical experiment details: [local experiment notes](README_LOCAL.md). The November 4 fixed-route results predate the current sequence models and should not be attributed to them. [Deployment guide](deploy/README.md) · [Original project plan and team assignments (Chinese)](PROJECT_PLAN.md).
+Earlier experiments remain available as separate references: [32-route integration runs](results/integration/REPORT.md), [historical local experiments](README_LOCAL.md), and [original project plan](PROJECT_PLAN.md).

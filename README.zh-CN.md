@@ -1,90 +1,175 @@
 # 动态目标跟踪与感知的无人机路径规划
 
-[整合分支配对实验、结果和复现命令](results/integration/REPORT.md)
-
 [English](README.md) | **简体中文**
 
-## 当前实现与进展（2026-11-09）
+本项目在 GridWorld 中研究车辆预测、无人机逐步追踪与提前会合，以及强化学习控制。`integrate` 分支整合双方开发的方法，在统一环境中完成预测网络、感知选点、控制器、Double DQN 输入和规则先验的配对实验。
 
-本仓库已实现无障碍 GridWorld、Double DQN、车辆运动预测器、贪心追踪、外推追踪、预测拦截规划器与 Oracle 启发式对照。现已接入 RNN、LSTM、GRU 完整路线序列预测；原始规划及团队分工见 [PROJECT_PLAN.md](PROJECT_PLAN.md)。
+**更新于 2026-11-29。** A–E 五组实验已完成，延迟固定为 **d=6、8、12**，每个条件复用 **200 条测试路线**，神经网络使用 **3 个训练种子**。E 组共完成 **54 次 Double DQN 训练**，每次 **600,000 环境步**，随后独立测试 **10,800 回合**。
 
-### 环境与信息边界
+## 已实现的功能
 
-- 默认地图 50×50，UAV 支持悬停及八方向、两档步长，共 17 个动作。支持连续和累计采集；完成采集并到达 UAV 终点才算成功。
-- `reset()` / `step()` 返回原始单位的 dict。车辆终点和未来轨迹不进入普通策略观测；`info` 和回放文件中的真值仅供评估与可视化。
-- 首次报告前，`has_observation=False`，`car_pos=None`，`car_history=()`。延迟为 3 时，t=3 才收到车辆 t=0 的位置。
-- `--car-route fixed` 为默认固定起终点路线；`random` 使用随机起点、目的地，并在到达后更换目的地。隐藏字段不等于消除可学习的路线先验。
+- **环境：**50×50 网格，悬停及八方向两档步长共 17 个无人机动作；支持延迟车辆报告、固定/随机路线、连续/累计采集，以及采集后自动返航。
+- **预测器：**linear、VAR、坐标 RNN/LSTM/GRU/TCN、方向概率 RNN/LSTM/GRU/TCN、目的地推断和 Oracle 诊断；保留原有 MLP 与启发式接口。
+- **独立配置：**预测器、概率选点和控制器分别设置。`mode` 选单格概率最大的位置，`disk` 选感知半径内总概率最大的中心；逐步追踪取下一步目标，`PredictivePlanner` 用多步预测选择会合点并提前到达等待；直接追最新报告车位作为基线。
+- **强化学习：**Double DQN 和 PPO 共用 `ObservationAgent`。DQN 默认三层 128、LeakyReLU；PPO 保留三层 64、tanh。支持按环境步数训练、验证选模和独立测试种子。
+- **评估与部署：**逐路线任务指标、预测误差、感知半径命中率、JSON 回放、PNG/GIF 可视化，以及 `deploy/policy.py` 的权重加载和策略推理。
 
-### 观测、预测与策略
+## A–E 实验成果
 
-| 位置 | 作用 |
-|---|---|
-| `uav_demo/environment.py` | 维护真实状态，生成延迟且不泄露终点的观测 |
-| `uav_demo/observation.py` | 归一化、按字段顺序编码；支持可选 `rule_action` 特征 |
-| `uav_demo/config.py`、`train.py` | 通过 `observation_features` / `--observation-features` 选择特征，按编码结果推导网络维数 |
-| `uav_demo/prediction.py` | `forecast_vehicle()` 用 `age + h` 对齐预测时距，以报告时刻对齐车辆移动时钟 |
-| `uav_demo/agent.py` | Double DQN、预测附加特征、经验回放及配置保存加载 |
-| `uav_demo/predictive_planner.py` | 连续预测序列上的会合规划，记录当次实际预测 |
-| `evaluate.py`、`demo.py` | 独立评估、首次报告指标、逐步观测与预测记录、PNG/GIF 回放 |
-| `compare_delay.py` | 不同报告延迟下的策略比较 |
+下列表格统一为 **平均任务完成步数（任务成功率）**，失败计 150 步。任务成功要求连续采集 5 步并抵达无人机终点。各组采用随机车辆路线、感知半径 2、自动返航和测试种子 `3000000–3000199`。
 
-默认基础输入为 18 维（已移除车辆位移两维），三个预测点增加 6 维。`--prediction-steps 4 8 12` 表示相对当前时刻的预测偏移，而非相对历史报告时刻；没有报告时不调用预测器。经验回放仍保存数值数组，checkpoint 保存特征名称和顺序。
+神经预测器使用 800 条训练路线、100 条验证路线和 100 条内部留出路线，训练 50 轮，初始化种子为 0、1、2。概率预测每次抽样 2,000 条轨迹，抽样种子固定为 0。神经方法的结果为三个模型在同一批 200 条测试路线上的平均值。普通方法使用已收到的延迟报告；Oracle 使用真实未来车位，单列展示。目的地推断在拟合阶段使用目的地标签，推理时根据延迟报告估计目的地。
 
-车辆观测提供 `car_history=((报告时间, (x, y)), …)`，只含已收到的报告，保留停顿帧；时间为测量时刻。MLP 和外推规则从历史报告推导最近运动，DQN 不直接接收位移。当前 checkpoint 版本为 9，旧 DQN 权重需要重新训练。
+### A：只替换方向概率网络
 
-序列预测器支持 RNN/LSTM/GRU，默认采用单层 256 维循环网络和 `Linear(256,128) → ReLU → Linear(128,2)` 输出头。每批 32 条完整路线，默认学习率 0.001；`prediction_device=auto` 优先 CUDA，不可用时使用 CPU。DQN 的 `--device`、`--batch-size` 与预测器配置独立。
+固定方向预测任务、disk 选点和逐步追踪，比较参数量约 7.6–7.7 万的 RNN、LSTM、GRU 和 TCN。
 
-```powershell
-python train.py --prediction-model-type lstm --prediction-learning-rate 0.001 --prediction-batch-size 32 --prediction-device auto --prediction-hidden-size 256 --prediction-head-size 128 --prediction-routes 1000 --prediction-seed 100000 --output-dir outputs/lstm
+| 方法 | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| RNN | 60.1 (98.7%) | 74.3 (92.7%) | 106.8 (62.8%) |
+| LSTM | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| GRU | 60.4 (98.2%) | 73.8 (93.2%) | 108.9 (61.7%) |
+| TCN | 60.5 (98.3%) | 75.1 (92.5%) | 104.9 (66.5%) |
+
+四种网络的任务表现接近。d=12 时，TCN 的平均步数最低，为 104.9 步，成功率最高，为 66.5%。本轮中，替换网络带来的差异小于 B 组选点方式的收益。[配置及配对结果](results/group_a/REPORT.md)。
+
+### B：坐标预测、方向概率与感知半径选点
+
+| 方法 | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| 线性预测 | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| 坐标 LSTM | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| 方向 LSTM + mode | 69.7 (93.2%) | 89.1 (81.3%) | 117.0 (49.7%) |
+| 方向 LSTM + disk | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+
+方向概率预测在本轮任务中优于坐标 LSTM。对**同一批预测样本**，将 mode 改为 disk 后，三个延迟的平均步数分别减少 **8.95、14.48、10.39 步**，成功率提高 **5.00、12.00、15.17 个百分点**。按传感器能覆盖的区域选目标，使概率预测更直接地服务于采集任务。[完整对照](results/group_b/REPORT.md)。
+
+### C：固定逐步追踪，比较车辆预测器
+
+| 方法 | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| 直接追最新报告 | 141.4 (13.5%) | 143.0 (10.5%) | 149.2 (1.5%) |
+| 线性预测 | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| VAR | 114.2 (47.5%) | 130.6 (28.5%) | 145.0 (8.5%) |
+| 坐标 RNN | 106.4 (57.2%) | 125.1 (32.7%) | 140.8 (13.8%) |
+| 坐标 LSTM | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| 坐标 GRU | 101.5 (68.5%) | 116.0 (48.3%) | 136.3 (20.5%) |
+| 坐标 TCN | 93.5 (73.5%) | 113.1 (50.7%) | 134.1 (23.8%) |
+| 方向 LSTM + disk | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| 目的地推断 + disk | 60.3 (97.5%) | 73.2 (94.0%) | 103.5 (70.5%) |
+
+方向 LSTM + disk 和目的地推断在纯规则对比中表现较好。坐标网络中 TCN 表现最好，线性预测也是有效的基线。预测质量同时记录位置误差和感知半径命中率：d=12 时，坐标 GRU 的误差为 6.24 格、半径命中率为 7.13%；方向 LSTM + disk 分别为 6.73 格和 24.54%。半径命中率有助于解释两者 20.5% 和 64.8% 的任务成功率。
+
+**Oracle 诊断：**提供真实下一步车位、使用同一逐步追踪器时，三个延迟的任务成功率均为 100%，平均步数为 37.6 / 40.0 / 45.0。[预测器结果与指标](results/group_c/REPORT.md)。
+
+### D：同一预测下，逐步追踪与提前会合
+
+两个控制器共用当前至未来 34 步的同一份预测。逐步追踪取 t+1；原有会合规划器利用整段预测选择会合点，保留提前到达和等待逻辑。
+
+| 方法 | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| 线性预测 / 逐步追踪 | 81.4 (86.0%) | 106.9 (62.5%) | 132.9 (29.5%) |
+| 线性预测 / 提前会合 | 76.8 (91.0%) | 98.4 (72.0%) | 130.4 (34.5%) |
+| 坐标 LSTM / 逐步追踪 | 102.6 (62.8%) | 118.7 (43.3%) | 137.2 (18.5%) |
+| 坐标 LSTM / 提前会合 | 126.4 (35.8%) | 134.0 (24.8%) | 140.3 (15.8%) |
+| 方向 LSTM + disk / 逐步追踪 | 60.7 (98.2%) | 74.7 (93.3%) | 106.6 (64.8%) |
+| 方向 LSTM + disk / 提前会合 | 102.4 (70.3%) | 112.1 (58.3%) | 124.8 (41.5%) |
+
+线性预测下，提前会合使平均步数减少 **4.63 / 8.55 / 2.49 步**，成功率提高 **5.0 / 9.5 / 5.0 个百分点**。两个 LSTM 版本则均由逐步追踪取得更短完成时间和更高成功率。这组结果给出了实际搭配依据：线性预测适合配合原会合规划器，本轮 LSTM 预测更适合下一步追踪。[逐路线配对与回放](results/group_d/REPORT.md)。
+
+### E：Double DQN 的预测输入与规则先验
+
+固定 linear、逐步追踪规则、三层 128 的 LeakyReLU 网络，每个种子训练 600,000 环境步。每 10,000 步在 50 条验证路线上评估，选出最佳权重后独立测试。
+
+| 条件 | 网络预测时距 | 规则动作入网 | 规则先验 | 输入维度 |
+|---|---|---|---:|---:|
+| E1 | 无 | 否 | 0 | 18 |
+| E2 | (1,) | 否 | 0 | 20 |
+| E3 | (1,) | 是 | 0 | 37 |
+| E4 | (1,) | 是 | 0.1 | 37 |
+| E5 | (1,) | 否 | 0.1 | 20 |
+| E3_h3 | (4,8,12) | 是 | 0 | 41 |
+
+| 方法 | d=6 | d=8 | d=12 |
+|---|---:|---:|---:|
+| E1 基础输入 | 60.2 (87.2%) | 87.8 (58.8%) | 115.2 (37.0%) |
+| E2 加预测点 | 46.7 (96.8%) | 51.0 (94.8%) | 81.7 (72.3%) |
+| E3 再加规则动作 | 43.6 (99.0%) | 51.6 (95.5%) | 74.9 (82.0%) |
+| E4 E3 加先验 0.1 | 44.0 (99.5%) | 51.7 (96.5%) | 71.4 (86.3%) |
+| E5 E2 加先验 0.1 | 43.0 (98.2%) | 52.5 (96.3%) | 74.2 (81.0%) |
+| E3_h3 E3 改为时距 (4,8,12) | 44.0 (98.3%) | 52.9 (96.3%) | 72.2 (83.3%) |
+
+加入预测点（E2 对 E1）后，平均任务步数减少 **13.53 / 36.78 / 33.49 步**；继续加入规则动作，在 d=6、12 下进一步改善。相同输入下，E4 相比 E3 的规则先验收益最清楚地体现在**早期学习**：前 100,000 步的平均验证成功率分别提高 **16.20 / 20.87 / 13.53 个百分点**。最终 d=12 测试中，E4 与 E3 的任务成功率分别为 86.3% 和 82.0%，平均步数为 71.4 和 74.9。
+
+d=12 时，E4 的采集成功率为 87.8%，成功采集回合平均在第 43.1 步完成采集；纯规则 linear 基线的完整任务成功率为 29.5%，平均任务步数为 132.9。这是完整策略的比较：规则等待首份报告，DQN 在首份报告前也可以利用训练学到的路线规律采取动作。
+
+![Double DQN 验证学习曲线](results/group_e/validation_curves.png)
+
+实线表示三个训练种子的均值，阴影表示种子间最小值到最大值。[E 组报告](results/group_e/REPORT.md) · [学习过程汇总](results/group_e/learning_summary.csv) · [训练记录](results/group_e/training_summary.csv)。
+
+### 结果文件与统计口径
+
+`results/group_a` 至 `results/group_e` 各目录提供 `summary.csv`、`paired_summary.csv`、`paired_routes.csv` 和实验报告，记录任务成功率、采集成功率、采集完成时刻、任务完成步数和逐路线配对差值。采集完成时刻对成功采集的回合取平均；任务步数统计全部回合。配对 95% 区间先在每条路线上平均模型种子的差值，再进行 10,000 次路线 bootstrap。
+
+## 观测与权重接口
+
+`ObservationAgent` 按以下顺序编码共用基础特征：
+
+```text
+uav_pos, uav_speed, uav_goal, car_pos, time, sensing_progress,
+sensing_complete, sensing_failed, relative_car, relative_uav_goal,
+car_move_phase, observation_age, has_observation
 ```
 
-预测器总路线数不再受 DQN 回合数限制。默认种子 `100000..100999` 按 800/100/100 分成训练、验证、测试；`--prediction-split-seed` 控制分组。整个预测器种子区间与 DQN 训练/验证及最终系统测试分开。每个 epoch 按需生成路线，训练时打乱路线顺序、不切窗口、不丢尾批。`config.json` 保存配置，`prediction_metrics.json` 保存实际分组、训练设置和最佳验证一步位置 MSE；预测器测试组不用于选模型。
+基础特征共 18 维。可选 `rule_action` 添加 17 维 one-hot；每个预测时距添加 2 维相对位置。规则始终追 t+1，网络则独立选择 `(1,)` 或 `(4,8,12)`。E5 将规则动作单独存入回放，用于 DQN 先验。非零规则先验用于 DQN，两种算法均支持规则动作观测。
 
-另外支持外推规则先验（`--rule-prior`，需选择 `rule_action` 特征）和采集结束后自动返航（`--auto-return`）。这些设置改变策略行为，比较实验时应显式记录；默认不开启。
+预测按报告时间对齐：当前第 20 步、最后报告第 12 步时，追第 21 步需要从报告时刻向前预测 9 步。每次运行记录特征顺序、维度、预测时距、规则来源/先验、隐藏层宽度、激活函数、训练步数及真实未来信息使用情况。
 
-### 安装与运行
+当前 DQN checkpoint 使用 v9 格式，加载时恢复已保存配置及支持的旧版本语义。六份兼容性样本覆盖 main PPO、main DQN、spec 格式 DQN 和随附 v7 权重；固定观测下，合并前后的特征向量与模型输出最大绝对差均为 **0**。[兼容性记录](results/group_e/compatibility.json)。
 
-在项目根目录执行（Python 环境需安装 PyTorch）：
+## 复现实验
+
+先安装适合本机的 PyTorch，再从仓库根目录执行。B 组提供共用预测器权重；C 组提供 D、E 使用的参考路线结果。本轮神经预测器使用 RTX 5090 D 的 CUDA，DQN 使用 CPU。
 
 ```powershell
 python -m pip install -r requirements.txt
-python train.py --episodes 1500 --observation-delay 3 --output-dir outputs/train_delay3
-python evaluate.py --checkpoint outputs/train_delay3/best_model.pt --policy dqn --episodes 100 --output-dir outputs/test_delay3
-python demo.py --checkpoint outputs/train_delay3/best_model.pt --policy dqn --output-dir outputs/demo_delay3
+$env:MKL_THREADING_LAYER='SEQUENTIAL'
+
+python -m experiments.group_b
+python -m experiments.summarize_group_b
+python -m experiments.group_a
+python -m experiments.summarize_group_a
+python -m experiments.group_c
+python -m experiments.summarize_group_c
+python -m experiments.group_d
+python -m experiments.summarize_groups_de d
+python -m experiments.group_e --workers 3
+python -m experiments.summarize_groups_de e
+python -m experiments.plot_group_e
 ```
 
-评估和演示的 `--policy predictive` 可切换为预测拦截规划器，需要模型包含车辆预测器。`--no-motion-prediction` 关闭 DQN 的预测附加输入，`--no-gif` 可用于 demo 只生成静态图。模型、日志和动画保存在 `outputs/`，该目录不上传 GitHub。
 
-### 已完成的实验
+A、C、D、E 入口支持 `--smoke` 小规模运行。权重和训练日志保存在 `outputs/`，发布的结果表与回放保存在 `results/`。完成训练后，可评估并回放一份 E4 权重：
 
-2026-11-04 的 15×15 固定路线实验：报告延迟 3 步，完整默认特征，DQN 训练 1,500 回合，预测器使用 300 条路线训练 20 个 epoch。验证集选出第 1,200 回合模型，在 100 条独立测试路线上，DQN 成功率 **95%**，预测规划器 **59%**。
+```powershell
+python evaluate.py --policy dqn --checkpoint outputs/group_e/E4_d12_s0/best_model.pt --episodes 200 --output-dir outputs/e4_eval
+python demo.py --policy dqn --checkpoint outputs/group_e/E4_d12_s0/best_model.pt --seed 3000000 --no-gif --output-dir outputs/e4_replay
+python -m unittest discover -s tests -q
+```
 
-这些结果对应当时的固定路线、无规则先验实验，不代表后续随机路线或其他延迟配置的表现。最后一轮验证成功率降至 43.3%，训练仍有波动，尚需多种子与消融验证。具体配置与复现命令见 [README_LOCAL.md](README_LOCAL.md)；原始结果位于本地 `outputs/dict_train_1500_20261104/`。
 
+## 代码入口与已完成验证
 
-## 预测器独立配置
+| 入口 | 职责 |
+|---|---|
+| `uav_demo/environment.py`、`observation.py` | 环境、延迟报告与共用特征 |
+| `uav_demo/prediction.py`、`sequence_prediction.py` | 预测适配与坐标序列网络 |
+| `uav_demo/predictive_planner.py` | 多步预测会合规划 |
+| `uav_demo/agent.py`、`ppo.py` | Double DQN 与 PPO |
+| `train.py`、`evaluate.py`、`demo.py` | 训练、独立评估与回放 |
+| `experiments/group_a.py` 至 `group_e.py` | 五组配对实验协议 |
+| `deploy/policy.py` | 部署加载与策略推理 |
 
-| 参数 | 默认值 | 作用 |
-|---|---|---|
-| `--prediction-model-type` | lstm | rnn / lstm / gru |
-| `--prediction-routes` | 1000 | 三组路线总数 |
-| `--prediction-seed` | 100000 | 路线种子起点 |
-| `--prediction-split-seed` | 42 | 分组随机种子 |
-| `--prediction-learning-rate` | 0.001 | Adam 学习率 |
-| `--prediction-batch-size` | 32 | 每批完整路线数 |
-| `--prediction-device` | auto | 优先 CUDA，无 CUDA 则 CPU；支持显式 cpu/cuda |
-| `--prediction-hidden-size` | 256 | 循环层宽度 |
-| `--prediction-head-size` | 128 | 输出头隐藏宽度 |
-| `--prediction-num-layers` | 1 | 循环层数 |
-| `--prediction-epochs` | 20 | 预测器训练轮数 |
-| `--prediction-steps` | 4 8 12 | 相对决策时刻的预测偏移 |
+E 组已完成 **153 项测试**、六份旧权重兼容性检查，以及全部 54 个模型首条测试路线的部署/评估动作与合法动作掩码一致性检查。DQN、PPO 的训练、验证选模、评估、回放和部署加载均已走通；A–E 聚焦预测器、规则和 DQN。[测试日志](results/group_e/tests.log) · [结果校验](results/group_e/verification.json) · [部署说明](deploy/README.md)。
 
-DQN 的 `--device` 默认仍为 CPU。每批保留完整路线，尾批损失按路线数加权。单向循环网络在每个时刻预测下一步位置，递归推理期间使用预测位置推进。训练入口按验证一步 MSE 选模型，不自动评估预测器测试组；延迟多步误差及下游任务表现需另行评估。
-
-代码入口：`prediction_data.py` 负责完整路线生成，`sequence_prediction.py` 负责网络、batch、训练和递归预测，`prediction.py` 提供统一预测适配，`agent.py` 按模型类型加载权重，`evaluate.py` 检查最终系统测试种子边界。
-
-## 验证与兼容性
-
-当前 checkpoint 为 v9；旧权重需要重新训练，部署目录中的历史模型及参考结果不代表当前序列模型性能。尚未进行新版长训练或三种网络的性能比较。本机为 CPU 版 PyTorch，CUDA 实际运行尚未验证。
-
-需要时可执行 `python -m unittest discover -s tests -q`。本次文档修改未运行测试。上述历史实验结果早于当前序列模型，不能作为新版结果。另见 [部署说明](deploy/README.md)。
+早期实验独立保留：[32 路线整合实验](results/integration/REPORT.md)、[历史本地实验](README_LOCAL.md)、[原始项目计划](PROJECT_PLAN.md)。
