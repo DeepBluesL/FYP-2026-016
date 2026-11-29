@@ -173,3 +173,21 @@ python -m unittest discover -s tests -q
 The completed E validation contains **153 passing tests**, six legacy compatibility checks, and deployment/evaluation action and legal-mask agreement for the first test route of all 54 trained models. Training, validation selection, evaluation, replay, and deployment loading have been exercised for DQN and PPO; A–E focuses on predictors, rules, and DQN. [Test log](results/group_e/tests.log) · [Result verification](results/group_e/verification.json) · [Deployment guide](deploy/README.md).
 
 Earlier experiments remain available as separate references: [32-route integration runs](results/integration/REPORT.md), [historical local experiments](README_LOCAL.md), and [original project plan](PROJECT_PLAN.md).
+
+After merging the remote queue and rule-input updates on November 29, **157 tests pass**.
+
+## Collaboration records and job queues
+
+The remote version's `--no-rule-action-input` option is supported: rule-action columns remain in replay features for the prior and are removed before the network forward pass. This coexists with E5's separate replay field. The prior subtracts `rule_prior` from actions that differ from the rule, while the raw network learns residual Q-values.
+
+The [CPU jobs](experiments/jobs_table3_4k_cpu.txt) and [GPU jobs](experiments/jobs_table3_4k_gpu.txt) retain the table 3 configuration of 4,000 episodes and three 128-unit layers, run by the [queue script](experiments/run_queue.sh). Evaluation defaults to 200 test routes; predictor loading retains its saved device setting, with fallback when CUDA is unavailable.
+
+The following records retain both contributors' earlier settings and results; A–E uses the shared protocol above.
+
+| Date | By | Setting | Recorded result |
+|---|---|---|---|
+| 10-22 | lhy | 50×50, car starts from a fixed corner, no delay, 1 training seed | 100 test routes: DQN and greedy pursuit both 100% success, 43.8 / 43.6 steps |
+| 11-04 | lhy | 15×15, fixed route, delay 3 | 100 test routes: DQN 95% success, predictive planner 59% |
+| 11-09 to 11-11 | lhy | RNN / LSTM / GRU, TCN and VAR predictors trained with MSE | Later compared on random routes: all worse than linear prediction; the direction LSTM was adapted from their LSTM and MLP direction classifier |
+| 11-05 to 11-24 | karnes | Random routes, delay 8 / 12, 10 seeds each, failure counted as 150 steps | Pure DQN 100.8 / 122.4 steps; rule + prior: linear 56.8 / 80.9, direction LSTM 53.7 / 72.0, goal filter 53.8 / 69.1 |
+| 11-25 | karnes | Rule action only in the prior, not in the network input; delay 6 / 8 / 12, 3 seeds | 1500 episodes (`jobs_table3_4k_*.txt` without `--episodes 4000`): direction LSTM 15.4 / 9.0 / 2.7 steps worse than with the rule action as input. 4000 episodes: linear within 4 steps at all delays; direction LSTM d=6 seed 0 equal (43.9). The recorded table 3 rerun configuration uses 4000 episodes (`jobs_table3_4k_*.txt`) |

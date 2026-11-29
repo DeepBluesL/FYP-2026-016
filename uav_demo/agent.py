@@ -113,12 +113,19 @@ class ObservationAgent:
         self.motion_predictor = motion_predictor
         self.env_config = env_config
         self._prediction_cache = {}
-        self.network_input_size = observation_size + (
+        feature_size = observation_size + (
             2 * len(config.prediction_steps)
             if motion_predictor is not None else 0
         )
 
         self.device = resolve_device(config.device)
+        # rule_action_input=False：规则动作仍留在特征向量里（经验里也存着，先验要读），只是不进网络。
+        self._network_columns = None
+        if not config.rule_action_input:
+            rule = feature_slice(config.observation_features, "rule_action")
+            self._network_columns = torch.as_tensor(
+                [i for i in range(feature_size) if not rule.start <= i < rule.stop], device=self.device)
+        self.network_input_size = feature_size if self._network_columns is None else len(self._network_columns)
         torch.set_num_threads(config.torch_threads)
         torch.manual_seed(config.seed)
         if self.device.type == "cuda":
@@ -263,7 +270,7 @@ class DQNAgent(ObservationAgent):
         dones = torch.as_tensor(dones, dtype=torch.bool, device=self.device)
         next_masks = torch.as_tensor(next_masks, dtype=torch.bool, device=self.device)
         # 被拟合的是不含先验的残差 Q；先验只进入动作选择和下一步目标。
-        fitted = self.online(observations)
+        fitted = self._network(self.online, observations)
         predicted = fitted.gather(1, actions[:, None]).squeeze(1)
         with torch.no_grad():
             next_actions = self._q(self.online, next_observations, next_rules).masked_fill(~next_masks, -torch.inf).argmax(dim=1)
@@ -281,9 +288,15 @@ class DQNAgent(ObservationAgent):
             self.target.load_state_dict(self.online.state_dict())
         return float(loss.item())
 
+    def _network(self, network, features):
+        """网络输出；rule_action_input=False 时先去掉特征里的规则动作列。"""
+        if self._network_columns is not None:
+            features = features.index_select(-1, self._network_columns)
+        return network(features)
+
     def _q(self, network, features, rule_actions=None):
         """用于选动作和下一步目标的 Q 值；启用 rule_prior 时加上规则先验（规则可来自输入特征或独立回放字段）。"""
-        q = network(features)
+        q = self._network(network, features)
         if self.config.rule_prior > 0:
             if self._rule_slice is not None:
                 onehot = features[..., self._rule_slice]
@@ -391,7 +404,10 @@ class DQNAgent(ObservationAgent):
                     raise ValueError(f"该模型使用已移除的选项 {field}，不再支持加载")
             for field in ("prediction_grid_turns", "contact_grid_turns"):
                 train_values.pop(field, None)
-            train_values["prediction_device"] = device
+            # 预测器留在训练时的设备上：方向 LSTM 在 CPU 和 GPU 上抽样的随机数不同，换设备会改变测试结果。
+            # 只有训练时用 GPU、当前机器没有 CUDA 时，才退回到 device。
+            if train_values.get("prediction_device", device) == "cuda" and not torch.cuda.is_available():
+                train_values["prediction_device"] = device
             train_config = TrainConfig(**train_values)
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("模型中的网络或训练配置缺失或无效。") from error
