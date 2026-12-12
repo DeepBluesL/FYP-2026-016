@@ -52,9 +52,10 @@ def evaluate_episode(agent, env, seed: int, controller=None) -> dict:
         if first_observation_step is None and observation["has_observation"]:
             first_observation_step = observation["time"]
         total_reward += reward
-        stationary_hover = action == 0 and tuple(info["uav_pos"]) == old_position
+        stationary_hover = action == 0 and (info["uav_speed"] <= env.config.stop_speed if env.continuous
+                                             else tuple(info["uav_pos"]) == old_position)
         if first_contact is None:
-            if info["contact"]:
+            if info["contact"] or info.get("contact_duration_s", 0) > 0:
                 first_contact = info["time"]
                 waiting_contact = stationary_hover and hover_streak >= 2
             else:
@@ -76,7 +77,7 @@ def evaluate_episode(agent, env, seed: int, controller=None) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="当前状态策略的独立测试，不使用 Oracle 控制动作。")
-    parser.add_argument("--policy", choices=("dqn", "ppo", "predictive"), default="dqn")
+    parser.add_argument("--policy", choices=("dqn", "ppo", "predictive", "extrapolate"), default="dqn")
     parser.add_argument("--checkpoint", type=Path, default=Path("outputs/current_prediction_20261022/wait_train/best_model.pt"))
     parser.add_argument("--episodes", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
@@ -93,8 +94,12 @@ def main() -> None:
         check_test_seeds(agent, args.seed, args.episodes)
     except (ValueError, FileNotFoundError) as error:
         parser.error(str(error))
-    env = GridWorldEnv(config, expose_truth=agent.config.needs_true_trajectory)
+    baseline = args.policy == "extrapolate"
+    env = GridWorldEnv(config, expose_truth=not baseline and agent.config.needs_true_trajectory)
     controller = None
+    if baseline:
+        from uav_demo.extrapolate_pursuit import ExtrapolatePursuit
+        controller = ExtrapolatePursuit(config)
     if args.policy == "predictive":
         from uav_demo.predictive_planner import PredictivePlanner
         if agent.motion_predictor is None:
@@ -103,16 +108,17 @@ def main() -> None:
     rows = [evaluate_episode(agent, env, seed, controller) for seed in range(args.seed, args.seed + args.episodes)]
     rate = lambda field: sum(bool(row[field]) for row in rows) / len(rows)
     successful = [row for row in rows if row["success"]]
-    summary = {"policy": args.policy, "known_future": (getattr(agent.motion_predictor, "model_type", None) == "oracle"
+    summary = {"policy": args.policy, "known_future": not baseline and (getattr(agent.motion_predictor, "model_type", None) == "oracle"
                         if args.policy == "predictive" else agent.config.network_uses_true_future), "checkpoint": str(args.checkpoint.resolve()),
                "run_metadata": agent.run_metadata,
                "known_car_goal": False, "observation_delay": config.observation_delay,
-               "prediction_steps": (list(range(controller.horizon + config.sensing_steps))
+               "motion_model": config.motion_model,
+               "prediction_steps": [1] if baseline else (list(range(controller.horizon + config.sensing_steps))
                                     if controller is not None else
                                     list(agent.config.prediction_steps) if agent.motion_predictor is not None else []),
-               "observation_features": list(agent.config.observation_features),
-               "planning_horizon": controller.horizon if controller is not None else None,
-               "motion_prediction": agent.motion_predictor is not None, "episodes": len(rows),
+               "observation_features": [] if baseline else list(agent.config.observation_features),
+               "planning_horizon": getattr(controller, "horizon", None),
+               "motion_prediction": baseline or agent.motion_predictor is not None, "episodes": len(rows),
                "seed_start": args.seed, "seed_end_inclusive": args.seed + args.episodes - 1,
                "success_rate": rate("success"), "sensing_completion_rate": rate("sensing_complete"),
                "sensing_failure_rate": rate("sensing_failed"), "uav_goal_rate": rate("uav_reached_goal"),
@@ -124,6 +130,14 @@ def main() -> None:
                "mean_success_steps": sum(row["steps"] for row in successful) / len(successful) if successful else None,
                "mean_reward": sum(row["total_reward"] for row in rows) / len(rows),
                "mean_travel_distance": sum(row["travel_distance"] for row in rows) / len(rows)}
+    if env.continuous:
+        summary.update(car_route=config.car_route, decision_dt=config.decision_dt, meters_per_cell=config.meters_per_cell,
+                       side_m=(config.grid_size - 1) * config.meters_per_cell,
+                       sensing_radius_m=config.sensing_radius * config.meters_per_cell,
+                       sensing_required_s=config.sensing_steps * config.decision_dt,
+                       timeout_s=config.max_steps * config.decision_dt,
+                       mean_completion_s=summary["mean_completion_steps"] * config.decision_dt,
+                       mean_travel_m=summary["mean_travel_distance"] * config.meters_per_cell)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with (args.output_dir / "episodes.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))

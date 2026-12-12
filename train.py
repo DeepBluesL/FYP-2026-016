@@ -14,9 +14,10 @@ import torch
 from evaluate import evaluate_episode
 from uav_demo.agent import DQNAgent
 from uav_demo.ppo import PPOAgent
-from uav_demo.config import ACTIVATION_NAMES, EnvConfig, TrainConfig
+from uav_demo.config import ACTIVATION_NAMES, EnvConfig, TrainConfig, add_motion_arguments, motion_kwargs
 from uav_demo.environment import GridWorldEnv
 from uav_demo.observation import encode_observation
+from uav_demo.prediction import validate_prediction_model
 from uav_demo.prediction_data import split_route_seeds
 from uav_demo.linear_prediction import LinearPredictor
 from uav_demo.oracle_prediction import OraclePredictor
@@ -50,6 +51,7 @@ def evaluate(agent: DQNAgent | PPOAgent, env_config: EnvConfig, config: TrainCon
 
 def fit_predictor(env_config: EnvConfig, config: TrainConfig, output_dir: Path):
     """按 prediction_model_type 建预测器；需要拟合的只用预测器训练路线，验证和最终测试路线都不进入拟合。"""
+    validate_prediction_model(env_config, config.prediction_model_type)
     if config.prediction_model_type == "oracle":
         return OraclePredictor()
     if config.prediction_model_type == "linear":
@@ -149,9 +151,11 @@ def train(env_config: EnvConfig, config: TrainConfig, output_dir: str | Path, *,
                       motion_predictor=predictor, env_config=env_config)
     config = agent.config
     agent.run_metadata = {
+        "motion_model": env_config.motion_model,
         "observation_features": list(config.observation_features), "observation_size": observation_size,
         "prediction_steps": list(config.prediction_steps), "network_input_size": agent.network_input_size,
-        "rule_source": config.rule_source, "rule_prior": config.rule_prior, "hidden_sizes": list(config.hidden_sizes),
+        "rule_source": config.rule_source, "rule_controller": config.rule_controller,
+        "rule_prior": config.rule_prior, "hidden_sizes": list(config.hidden_sizes),
         "uses_true_future": config.network_uses_true_future,
         "run_complete": False,
         "run_train_seed_start": config.seed,
@@ -335,7 +339,8 @@ def train(env_config: EnvConfig, config: TrainConfig, output_dir: str | Path, *,
 
 def main():
     defaults = TrainConfig()
-    parser = argparse.ArgumentParser(description="使用 DQN 或 PPO 训练 GridWorld 策略")
+    parser = argparse.ArgumentParser(description="使用 DQN 或 PPO 训练格点或连续运动策略")
+    add_motion_arguments(parser)
     parser.add_argument("--algorithm", choices=("dqn", "ppo"), default=defaults.algorithm)
     parser.add_argument("--rollout-steps", type=int, default=defaults.rollout_steps)
     parser.add_argument("--train-pi-iters", type=int, default=defaults.train_pi_iters,
@@ -391,6 +396,9 @@ def main():
     parser.add_argument("--prediction-tcn-blocks", type=int, default=defaults.prediction_tcn_blocks)
     parser.add_argument("--prediction-tcn-kernel-size", type=int, default=defaults.prediction_tcn_kernel_size)
     parser.add_argument("--rule-source", choices=("linear","predictor","oracle"), default="linear")
+    parser.add_argument("--rule-controller", choices=("greedy", "intercept"), default="greedy",
+                        help="建议动作的生成方式，greedy 追下一步，intercept 多步预测会合")
+    parser.add_argument("--rule-as-feature", action="store_true", help="在观测中加入 17 维 rule_action")
     parser.add_argument("--prediction-point", choices=("mode","disk"), default="disk")
     parser.add_argument("--prediction-model-type", default=defaults.prediction_model_type)
     parser.add_argument("--prediction-device", choices=("auto", "cuda", "cpu"), default=defaults.prediction_device)
@@ -403,12 +411,10 @@ def main():
         help="相对当前时刻的预测步数，例如 0 1 4",
     )
     parser.add_argument("--rule-prior", type=float, default=defaults.rule_prior,
-                        help=">0 时启用外推规则先验：偏离规则的动作在 Q 值上扣该分数；需在 --observation-features 中加入 rule_action")
+                        help="正数启用规则先验，偏离规则的动作在 Q 值上扣该分数。默认只用于选动作和学习目标")
     parser.add_argument("--no-rule-action-input", dest="rule_action_input", action="store_false",
                         help="规则动作只用于先验，不进网络输入（需 --rule-prior > 0）")
-    parser.add_argument("--auto-return", action="store_true", help="采集结束后自动沿最短路径返回终点")
-    parser.add_argument("--car-route", choices=("fixed", "random"), default=EnvConfig().car_route,
-                        help="fixed：固定起终点；random：每局随机起点和目的地，到达后换新目的地")
+    parser.add_argument("--auto-return", action="store_true", help="采集结束后自动导航至终点")
     parser.add_argument("--movement-penalty", type=float, default=EnvConfig().movement_penalty,
                         help="每格飞行距离的代价（非正数）；设为 0 时奖励只看时间，与完成步数指标一致")
     parser.add_argument("--reward-v2", action="store_true",
@@ -417,6 +423,13 @@ def main():
                         default=defaults.observation_features,
                         help="按顺序选择策略的命名观测特征")
     args = parser.parse_args()
+    features = tuple(args.observation_features)
+    if args.rule_as_feature and "rule_action" not in features:
+        features += ("rule_action",)
+    if args.rule_controller != "greedy" and "rule_action" not in features and args.rule_prior <= 0:
+        parser.error("启用拦截建议需要 --rule-as-feature 或正数 --rule-prior")
+    if args.algorithm == "ppo" and args.rule_prior > 0:
+        parser.error("PPO 只支持 --rule-as-feature，--rule-prior 仅用于 DQN")
     config = TrainConfig(
         total_steps=args.total_steps, eval_every_steps=args.eval_every_steps,
         test_seed=args.test_seed, test_episodes=args.test_episodes,
@@ -445,20 +458,23 @@ def main():
         prediction_device=args.prediction_device,
         epsilon_decay_steps=args.epsilon_decay_steps,
         prediction_steps=tuple(args.prediction_steps),
-        observation_features=tuple(args.observation_features),
+        observation_features=features, rule_controller=args.rule_controller,
         rule_prior=args.rule_prior,
         rule_action_input=args.rule_action_input,
     )
     env_config = EnvConfig(
+        **motion_kwargs(args),
         sensing_mode=args.sensing_mode,
         observation_delay=args.observation_delay,
         auto_return=args.auto_return,
-        car_route=args.car_route,
         movement_penalty=args.movement_penalty,
         reward_v2=args.reward_v2,
         shaping_gamma=config.gamma,
     )
-    train(env_config, config, args.output_dir or Path("outputs/ppo" if args.algorithm == "ppo" else "outputs/train"))
+    default_dir = "ppo" if args.algorithm == "ppo" else "train"
+    if env_config.motion_model == "continuous":
+        default_dir += "_roads" if env_config.car_route == "roads" else "_continuous"
+    train(env_config, config, args.output_dir or Path("outputs", default_dir))
 
 
 if __name__ == "__main__":

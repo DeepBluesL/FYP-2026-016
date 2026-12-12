@@ -14,6 +14,7 @@ import numpy as np
 import torch
 
 from .point_selection import POINT_RULES, point_positions
+from .prediction import validate_prediction_model
 from .vehicle import DIRECTIONS, generate_vehicle_trajectory
 
 
@@ -37,6 +38,7 @@ class GoalFilterPredictor:
 
     @staticmethod
     def _check_route(config) -> None:
+        validate_prediction_model(config, "goal_filter")
         if config.car_route != "random" or config.car_move_every != 1:
             raise ValueError("目的地推断只建模随机路线、每步移动一格（car_route=random，car_move_every=1）")
 
@@ -141,6 +143,7 @@ class GoalFilterPredictor:
 
     def log_likelihood(self, config, seeds) -> float:
         """路线上每次实际移动的平均预测对数概率：只用此前的报告推断目的地（与方向 LSTM 的验证指标同口径）。"""
+        self._check_route(config)
         cells = np.indices((config.grid_size, config.grid_size)).reshape(2, -1).T
         total, count = 0.0, 0
         for seed in seeds:

@@ -16,6 +16,13 @@ from .config import EnvConfig
 from .vehicle import DIRECTIONS, generate_vehicle_trajectory
 
 
+def validate_prediction_model(config, model_type):
+    """四方向分类器和格点目的地模型不适用于连续轨迹。"""
+    if config.motion_model == "continuous" and model_type not in (
+            "linear", "oracle", "rnn", "lstm", "gru", "tcn", "var"):
+        raise ValueError(f"连续运动模型不支持 {model_type}，请选择 linear、rnn、lstm、gru、tcn、var 或 oracle")
+
+
 def make_features(position, velocity, grid_size: int) -> np.ndarray:
     # 4 维输入：观测位置 x/y、最近观测位移 dx/dy
     if not isinstance(grid_size, int) or grid_size < 2:
@@ -45,6 +52,7 @@ def _legal_directions(positions: np.ndarray, grid_size: int) -> np.ndarray:
 
 
 def _examples(config: EnvConfig, seeds: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    validate_prediction_model(config, "mlp")
     features, labels, masks = [], [], []
     for seed in seeds:
         route, _ = generate_vehicle_trajectory(config, np.random.default_rng(seed))
@@ -60,14 +68,20 @@ def _examples(config: EnvConfig, seeds: list[int]) -> tuple[np.ndarray, np.ndarr
 
 def report_history(trajectory, time: int, delay: int) -> tuple:
     """t 时刻无人机已收到的报告历史，与 GridWorldEnv 观测里的 car_history 相同；供离线评估预测器使用。"""
-    return tuple((s, (int(trajectory[s][0]), int(trajectory[s][1]))) for s in range(time - delay + 1))
+    return tuple((s, tuple(np.asarray(trajectory[s]).tolist())) for s in range(time - delay + 1))
 
 
 def observed_motion(history, move_every):
     """从已收到的 (报告时间, 位置) 推导每次移动的位移；首报方向未知。
 
-    沿用最近非零运动；报告有间隔时按其中的可移动次数取平均。
+    格点沿用最近非零运动。连续模式（move_every=None）使用最近两次报告，
+    按决策步数求平均位移，停车后立即变为零。
     """
+    if move_every is None:
+        if len(history) < 2:
+            return np.zeros(2)
+        (t0, p0), (t1, p1) = history[-2:]
+        return (np.asarray(p1, dtype=np.float64) - p0) / (t1 - t0)
     for (t0, p0), (t1, p1) in reversed(list(zip(history, history[1:]))):
         displacement = np.asarray(p1, dtype=np.float32) - p0
         moves = t1 // move_every - t0 // move_every
@@ -91,7 +105,10 @@ def forecast_vehicle(predictor, state, config, steps):
     if not state["has_observation"]:
         return None
 
-    if getattr(predictor, "model_type", None) == "oracle":
+    model_type = getattr(predictor, "model_type", None)
+    if isinstance(model_type, str):
+        validate_prediction_model(config, model_type)
+    if model_type == "oracle":
         return predictor.forecast(state, config.max_steps, steps)
     age = state["observation_age"]
 
@@ -99,13 +116,14 @@ def forecast_vehicle(predictor, state, config, steps):
         state["car_history"],
         config.grid_size,
         steps=tuple(age + h for h in steps),
-        move_every=config.car_move_every,
+        move_every=None if config.motion_model == "continuous" else config.car_move_every,
     )
 
 
 class MotionPredictor(nn.Module):
     """4 → 32 → 32 → 4 MLP，输出北/东/南/西四方向的 logits。"""
 
+    model_type = "mlp"
     feature_version = 2
 
     def __init__(self):

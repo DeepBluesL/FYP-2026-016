@@ -2,9 +2,57 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A GridWorld research project integrating vehicle prediction, UAV tracking and rendezvous planning, and reinforcement learning. The `integrate` branch combines both development versions and provides paired experiments on prediction networks, sensing-aware target selection, controllers, and Double DQN inputs and rule priors.
+A UAV must find a moving car from delayed position reports, stay within sensing range long enough to collect data, then reach its destination. The simulator supports discrete GridWorld experiments and continuous flight with acceleration, braking and steering limits.
 
-**Updated November 29, 2026.** Experiments A–E are complete at delays **6, 8, and 12**, with **200 shared test routes** per condition. Neural methods use **three training seeds**. Group E contains **54 Double DQN training runs**, each with **600,000 environment steps**, followed by **10,800 test episodes**.
+## Run the road demo
+
+Use Python 3.10 or later. Run these commands from the repository root. The demo uses an Oracle controller with access to the full route and runs locally without trained weights or Unreal.
+
+```powershell
+python -m pip install -r requirements.txt
+python demo.py --policy oracle --car-route roads --seed 3000010 --output-dir outputs/roads_demo
+```
+
+Open `outputs/roads_demo/episode.gif` for the replay. Use `--no-gif` for a faster run that saves `trajectory.png`, `motion.png` and `episode.json`.
+
+The example below uses **Double DQN with an interception prior** on route `3000010`. The car follows the orange path, the UAV follows the blue path, and green dots mark contact. The policy receives reports 0.6 seconds late. [Velocity and steering response](results/roads/motion.png)
+
+![UAV intercepting a car and collecting data on a 245 m road network](results/roads/trajectory.png)
+
+## Motion models
+
+| Scenario | Command-line options | Map and sensing requirements |
+|---|---|---|
+| GridWorld | `--motion-model grid` (default) | 50 × 50 cells, five consecutive steps within two cells |
+| Continuous fixed endpoints or random loop | `--motion-model continuous --car-route fixed` or `random` | 49 m square, 1 s within 2 m |
+| Continuous road network | `--car-route roads` | 245 m square, 2 s within 2 m, 90 s timeout |
+
+The [road generator](uav_demo/roads.py) connects 25 junctions with 8 m wide roads. The car slows before turns and picks a new destination after reaching each one. Only the car follows roads. The [bicycle model](uav_demo/car_dynamics.py) limits steering angle and steering rate. The [UAV model](uav_demo/dynamics.py) tracks horizontal velocity commands at fixed altitude. Each 0.2 s decision spans ten physics substeps.
+
+Continuous motion supports linear, VAR and coordinate RNN/LSTM/GRU/TCN forecasts. Direction classifiers and the goal filter depend on grid transitions. The [optional ProjectAirSim adapter](deploy/README.md) has been tested offline with the SDK. Live Unreal operation remains unverified.
+
+## Suggested actions on roads
+
+Choose a forecast with `--rule-source linear` or `predictor`. The `greedy` controller tracks the next predicted position. The `intercept` controller looks up to 30 steps ahead in continuous mode and replans each step. Use `--rule-as-feature` to give DQN or PPO a 17-way one-hot suggestion. Use `--rule-prior 0.5` to subtract 0.5 from other actions during Double DQN action selection and target estimation.
+
+Train, evaluate and replay the example with PowerShell.
+
+```powershell
+$dir = "outputs/roads_comparison/prior_intercept"
+python train.py --car-route roads --prediction-model-type linear --observation-delay 3 --auto-return --reward-v2 --movement-penalty 0 --rule-controller intercept --rule-prior 0.5 --total-steps 4096 --eval-every-steps 2048 --epsilon-decay-steps 2800 --learning-starts 200 --eval-episodes 5 --test-episodes 50 --seed 42 --output-dir $dir
+python evaluate.py --checkpoint "$dir/best_model.pt" --episodes 50 --output-dir "$dir/eval"
+python demo.py --checkpoint "$dir/best_model.pt" --seed 3000010 --output-dir "$dir/replay"
+```
+
+The pilot used one training seed, 4,096 environment steps per DQN run, linear forecasts and automatic return. Each cell reports successes and mean completion time over the same 50 routes. Failures count as 90 s. This short run leaves long-term learning performance open.
+
+| Decision method | Greedy | Intercept |
+|---|---:|---:|
+| Controller alone | 50/50, 42.800 s | 50/50, 42.928 s |
+| Double DQN with Q-value prior only | 50/50, 45.592 s | 49/50, 50.616 s |
+| Double DQN with suggestion input only | 0/50, 90 s | 0/50, 90 s |
+
+[Per-route results](results/roads/paired_routes.csv) · [All six runs and references](README.zh-CN.md#复现短训练与配对测试) · [Motion parameters](README.zh-CN.md#连续运动与转弯惯性)
 
 ## Implemented functionality
 
@@ -15,6 +63,8 @@ A GridWorld research project integrating vehicle prediction, UAV tracking and re
 - **Evaluation and deployment:** per-route metrics, forecast error and radius-hit rate, JSON replays, PNG/GIF visualization, and checkpoint-based deployment through `deploy/policy.py`.
 
 ## A–E experiment results
+
+The original GridWorld experiments used delays of 6, 8 and 12 steps with 200 shared test routes per condition. Group E included 54 Double DQN training runs of 600,000 environment steps each and 10,800 test episodes.
 
 All tables show **mean task completion steps (task success rate)**. Failure counts as 150 steps. Task success means collecting for five consecutive steps and reaching the UAV destination. The shared setting uses random vehicle routes, sensing radius 2, automatic return, and test seeds `3000000–3000199`.
 
@@ -121,11 +171,11 @@ sensing_complete, sensing_failed, relative_car, relative_uav_goal,
 car_move_phase, observation_age, has_observation
 ```
 
-These fields occupy 18 dimensions. Optional `rule_action` adds a 17-dimensional one-hot vector; each forecast horizon adds two relative-position features. The rule always tracks t+1, while network horizons can independently be `(1,)` or `(4,8,12)`. E5 stores rule actions separately in replay for the DQN prior. A nonzero rule prior applies to DQN; both algorithms support rule-action observations.
+The grid observation has 18 dimensions. Continuous mode appends the two components of `uav_velocity` by default, giving 20 dimensions. Optional `rule_action` adds 17 dimensions and each forecast horizon adds two relative-position features. In A–E the greedy rule targets t+1. E5 stores the rule action separately in replay.
 
 Forecasts are aligned with report timestamps: at current step 20, a last report from step 12 requires a nine-step prediction to target step 21. Run metadata records feature order, dimensions, horizons, rule source/prior, hidden widths, activation, training steps, and true-future-information usage.
 
-Current DQN checkpoints use format v9; loaders restore saved configurations and supported legacy semantics. Six compatibility fixtures cover main PPO, main DQN, spec-format DQN, and bundled v7 weights. Fixed-observation feature vectors and model outputs match their original implementations with maximum absolute difference **0**. [Compatibility records](results/group_e/compatibility.json).
+Grid checkpoints use DQN v9 or PPO v2. Continuous checkpoints use DQN v10 or PPO v3. Evaluation restores the saved motion model and parameters. Train new weights when switching motion models. [Legacy compatibility records](results/group_e/compatibility.json)
 
 ## Reproduce the experiments
 
@@ -163,6 +213,7 @@ python -m unittest discover -s tests -q
 | Entry | Role |
 |---|---|
 | `uav_demo/environment.py`, `observation.py` | Environment, delayed reports, shared features |
+| `uav_demo/roads.py`, `car_dynamics.py`, `dynamics.py` | Road routing, steering, UAV velocity and braking |
 | `uav_demo/prediction.py`, `sequence_prediction.py` | Forecast adapter and coordinate sequence models |
 | `uav_demo/predictive_planner.py` | Multi-step rendezvous planning |
 | `uav_demo/agent.py`, `ppo.py` | Double DQN and PPO |
@@ -174,7 +225,7 @@ The completed E validation contains **153 passing tests**, six legacy compatibil
 
 Earlier experiments remain available as separate references: [32-route integration runs](results/integration/REPORT.md), [historical local experiments](README_LOCAL.md), and [original project plan](PROJECT_PLAN.md).
 
-After merging the remote queue and rule-input updates on November 29, **157 tests pass**.
+Run `python -m unittest discover -s tests -q` to check the current suite. All **190 tests** passed on December 13, 2026, including road routing, continuous sensing, suggested actions and deployment checks.
 
 ## Collaboration records and job queues
 

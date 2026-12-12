@@ -28,7 +28,8 @@ def run_episode(policy: Policy, env: GridWorldEnv, seed: int) -> tuple[bool, int
         if t - policy.delay >= 0:
             builder.report(t - policy.delay, true_car[t - policy.delay])
         observation = builder.build(t, env.uav_pos, env.uav_speed, env.sensing_progress,
-                                    env.sensing_complete, env.sensing_failed)
+                                    env.sensing_complete, env.sensing_failed,
+                                    uav_velocity=getattr(env, "uav_velocity", None))
         action = policy.act(observation)
         expected = policy.agent.choose_action(env_observation, 0.0, env.valid_action_mask())
         mismatches += int(action != expected
@@ -41,18 +42,19 @@ def run_episode(policy: Policy, env: GridWorldEnv, seed: int) -> tuple[bool, int
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--delay", type=int, choices=(4, 6, 8), default=6)
+    parser.add_argument("--delay", type=int)
+    parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--episodes", type=int, default=200)
     parser.add_argument("--seed", type=int, default=3_000_000)
     args = parser.parse_args()
 
-    policy = Policy(delay=args.delay)
+    policy = Policy(args.checkpoint, delay=args.delay if args.checkpoint or args.delay is not None else 6)
     env = GridWorldEnv(policy.config)
     results = [run_episode(policy, env, seed) for seed in range(args.seed, args.seed + args.episodes)]
     success = np.mean([r[0] for r in results])
     completion = np.mean([steps if ok else policy.config.max_steps for ok, steps, _ in results])
     mismatches = sum(r[2] for r in results)
-    print(f"d={args.delay}  路线 {args.episodes}  成功率 {success:.1%}  平均完成时间 {completion:.1f} 步  "
+    print(f"d={policy.delay}  路线 {args.episodes}  成功率 {success:.1%}  平均完成时间 {completion:.1f} 步  "
           f"与原评估不一致的步数 {mismatches}")
     if mismatches:
         sys.exit(1)

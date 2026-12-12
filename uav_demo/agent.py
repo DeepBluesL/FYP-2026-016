@@ -12,11 +12,11 @@ from .environment import (
     ACTIONS, ACTION_NAMES, GridWorldEnv,
 
 )
-from .observation import encode_observation, feature_slice
+from .observation import FEATURE_SIZES, encode_observation, feature_slice, resolve_features
 from .extrapolate_pursuit import ExtrapolatePursuit, predicted_car
 from .linear_prediction import LinearPredictor
 from .oracle_prediction import OraclePredictor
-from .prediction import forecast_vehicle
+from .prediction import forecast_vehicle, validate_prediction_model
 from .model import QNetwork
 
 
@@ -106,6 +106,14 @@ def restore_predictor(saved_predictor, device):
 class ObservationAgent:
     def __init__(self, observation_size: int, action_count: int, config: TrainConfig,
                  motion_predictor=None, *, env_config: EnvConfig):
+        names = resolve_features(env_config, config.observation_features)
+        if names != config.observation_features:
+            config = replace(config, observation_features=names)
+        if env_config.motion_model == "continuous" and observation_size != sum(FEATURE_SIZES[n] for n in names):
+            raise ValueError("连续运动模型的观测维度与特征配置不一致，请按 encode_observation 的结果创建网络。")
+        model_type = getattr(motion_predictor, "model_type", None)
+        if isinstance(model_type, str):
+            validate_prediction_model(env_config, model_type)
         self.config = config
         self.run_metadata = None
         self.observation_size = observation_size
@@ -121,7 +129,7 @@ class ObservationAgent:
         self.device = resolve_device(config.device)
         # rule_action_input=False：规则动作仍留在特征向量里（经验里也存着，先验要读），只是不进网络。
         self._network_columns = None
-        if not config.rule_action_input:
+        if not config.rule_action_input and "rule_action" in config.observation_features:
             rule = feature_slice(config.observation_features, "rule_action")
             self._network_columns = torch.as_tensor(
                 [i for i in range(feature_size) if not rule.start <= i < rule.stop], device=self.device)
@@ -144,11 +152,8 @@ class ObservationAgent:
         if not state["has_observation"]:
             return None
         age = state["observation_age"]
-        observed_time = state["time"] - age
-
         key = (
             tuple((t, tuple(p)) for t, p in state["car_history"]),
-            observed_time % cfg.car_move_every,
             tuple(age + h for h in steps),
         )
 
@@ -171,7 +176,7 @@ class ObservationAgent:
             if "true_car_trajectory" not in observation:
                 raise ValueError("真实位置对照需要以 expose_truth=True 创建环境")
             point = observation["true_car_trajectory"][min(observation["time"] + 1, self.env_config.max_steps)]
-            return tuple(int(v) for v in point)
+            return tuple(np.asarray(point).tolist())
         if source == "predictor":
             return tuple(float(v) for v in self.predict_car(observation, steps=(1,))[0])
         return predicted_car(observation, self.env_config)
@@ -179,15 +184,18 @@ class ObservationAgent:
     def rule_action(self, observation, mask=None) -> int:
         if mask is None:
             mask = np.ones(self.action_count, dtype=bool)
+        if self.config.rule_controller == "intercept":
+            from .predictive_planner import PredictivePlanner
+            predictor = {"linear": LinearPredictor(), "predictor": self.motion_predictor,
+                         "oracle": OraclePredictor()}[self.config.rule_source]
+            # 训练会重复编码同一帧，建议动作仅依赖本帧可见历史，不跨样本保留会合点。
+            return PredictivePlanner(predictor, self.env_config).choose_action(observation, mask)
         return ExtrapolatePursuit(self.env_config).choose_action(observation, mask, self.rule_target(observation))
 
     def _features(self, observation):
-        features = encode_observation(observation, self.env_config, self.config.observation_features)
-        if self.config.rule_source != "linear" and "rule_action" in self.config.observation_features:
-            # 编码时按线性外推填了规则动作，这里换成本 agent 的规则来源。
-            rule = feature_slice(self.config.observation_features, "rule_action")
-            features[rule] = 0.0
-            features[rule.start + self.rule_action(observation)] = 1.0
+        names = self.config.observation_features
+        suggestion = self.rule_action(observation) if "rule_action" in names else None
+        features = encode_observation(observation, self.env_config, names, suggested_action=suggestion)
         if self.motion_predictor is not None:
             predicted = self.predict_car(observation)
             if predicted is None:
@@ -321,7 +329,7 @@ class DQNAgent(ObservationAgent):
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
             {
-                "format_version": 9,
+                "format_version": 10 if env_config.motion_model == "continuous" else 9,
                 "parameter_counts": self.parameter_counts(),
                 "observation_mode": "delayed_vehicle",
                 "network_input_size": self.network_input_size,
@@ -350,7 +358,7 @@ class DQNAgent(ObservationAgent):
         legacy_v7 = (checkpoint.get("format_version") == 7
                      and "car_velocity" in checkpoint.get("train_config", {}).get("observation_features", ())
                      and checkpoint.get("motion_predictor") is None)
-        if checkpoint.get("format_version") != 9 and not legacy_v7:
+        if checkpoint.get("format_version") not in (9, 10) and not legacy_v7:
             raise ValueError("旧版模型与当前预测器结构及种子配置不兼容，请重新训练。")
         if checkpoint.get("observation_mode") != "delayed_vehicle":
             raise ValueError("模型观测模式与当前车辆观测接口不兼容。")
@@ -369,6 +377,8 @@ class DQNAgent(ObservationAgent):
             env_config = EnvConfig(**env_values)
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("模型中的环境配置缺失或无效。") from error
+        if (checkpoint["format_version"] == 10) != (env_config.motion_model == "continuous"):
+            raise ValueError("DQN 模型版本与环境运动模型不匹配，请重新训练。")
         expected_env = GridWorldEnv(env_config)
 
         try:

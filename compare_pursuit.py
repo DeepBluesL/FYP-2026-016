@@ -69,7 +69,8 @@ def main():
                 (folder / "episode.json").write_text(json.dumps(episode, indent=2), encoding="utf-8")
         # 确认两种策略确实面对完全相同的路线，而不只是相同种子。
         assert paired_episodes[0]["car_trajectory"] == paired_episodes[1]["car_trajectory"]
-        assert paired_episodes[0]["car_trajectory"][0] == [config.grid_size - 1, 0]
+        if config.car_route == "fixed":
+            assert paired_episodes[0]["car_trajectory"][0] == [config.grid_size - 1, 0]
         if (index + 1) % 10 == 0:
             print(f"Completed {index + 1}/{args.episodes} paired routes", flush=True)
 
@@ -96,7 +97,7 @@ def main():
         "observation_delay": config.observation_delay,
         "prediction_steps": list(agent.config.prediction_steps),
         "known_car_goal": False,
-        "config": asdict(config), "actual_car_start": [config.grid_size - 1, 0],
+        "config": asdict(config), "actual_car_start": [config.grid_size - 1, 0] if config.car_route == "fixed" else None,
         "episodes_per_policy": args.episodes, "seed_start": args.seed,
         "seed_end_inclusive": args.seed + args.episodes - 1, "metrics": metrics,
         "both_success_count": len(common),

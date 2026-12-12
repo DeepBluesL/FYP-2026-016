@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from .car_dynamics import generate_continuous_route
 from .config import EnvConfig
 
 # 顺时针排列：北、东、南、西，便于计算直行 / 左转 / 右转 / 掉头。
@@ -15,11 +16,17 @@ def generate_vehicle_trajectory(
 ) -> tuple:
     """返回 ``trajectory[t] = (x, y)``，包含初始时刻与整个回合。
 
-    平时按方向惯性及终点偏置随机游走；剩余时间不足以继续绕路时，
+    连续模式按决策时刻采样自行车模型的子步轨迹。
+    格点模式按方向惯性及终点偏置随机游走；剩余时间不足以继续绕路时，
     只选择仍然能按时抵达终点的方向。到达后停留，非移动时刻也停留。
     这样每次 reset 都能得到一条完整、可复现且确实到终点的路线。
     with_goals=True 时另返回 ``goals[t]``：t 时刻车辆正前往的目的地（只供真实目的地诊断），路线本身不变。
     """
+    if config.motion_model == "continuous":
+        positions, goal, goals, _ = generate_continuous_route(config, rng)
+        stride = config.physics_substeps
+        trajectory = positions[::stride].copy()
+        return (trajectory, goal, goals[::stride].copy()) if with_goals else (trajectory, goal)
     if config.car_move_every < 1:
         raise ValueError("车辆移动间隔至少为 1 步")
     if config.car_route == "random":

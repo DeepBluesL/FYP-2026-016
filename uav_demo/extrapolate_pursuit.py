@@ -10,12 +10,18 @@ import numpy as np
 
 from .config import EnvConfig
 from .environment import preview_move
+from .linear_prediction import continuous_linear_forecast
+from .planner import choose_continuous_action
 from .prediction import observed_motion
 
 
-def predicted_car(observation, config: EnvConfig) -> tuple[int, int]:
-    """从报告时刻外推到下一步：车辆每 car_move_every 步移动一格，按最近位移方向计数。"""
+def predicted_car(observation, config: EnvConfig) -> tuple[float, float]:
+    """从报告时刻外推到下一步，连续模式按报告间隔估计速度。"""
     age = observation["observation_age"]
+    if config.motion_model == "continuous":
+        return tuple(continuous_linear_forecast(
+            observation["car_history"], config.grid_size, (age + 1,)
+        )[0])
     observed_time = observation["time"] - age
     moves = sum((observed_time + k) % config.car_move_every == 0 for k in range(1, age + 2))
     x, y = (p + moves * v for p, v in zip(observation["car_pos"], observed_motion(observation["car_history"], config.car_move_every)))
@@ -42,6 +48,15 @@ class ExtrapolatePursuit:
             target = state["uav_goal"]
         else:
             target = predicted_car(state, self.config) if car_target is None else car_target
+
+        if self.config.motion_model == "continuous":
+            speed = (0.0, 0.0)
+            if not finished:
+                displacement = observed_motion(state["car_history"], move_every=None)
+                speed = displacement * self.config.meters_per_cell / self.config.decision_dt
+            return choose_continuous_action(
+                state["uav_pos"], state["uav_velocity"], target, mask, self.config, speed
+            )
 
         best_action, best_distance = 0, float("inf")
         for action in np.flatnonzero(mask):

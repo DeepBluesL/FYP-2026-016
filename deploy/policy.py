@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ if str(ROOT) not in sys.path:
 from uav_demo.ppo import PPOAgent
 from uav_demo.agent import DQNAgent  # noqa: E402
 from uav_demo.environment import ACTION_NAMES, ACTIONS, preview_move  # noqa: E402
+from uav_demo.dynamics import continuous_action_mask, preview_uav  # noqa: E402
 from uav_demo.planner import minimum_travel_steps  # noqa: E402
 
 MODELS = Path(__file__).resolve().parent / "models"
@@ -53,8 +55,11 @@ class Policy:
 
     def valid_mask(self, observation: dict) -> np.ndarray:
         """与训练环境相同：屏蔽出界动作；采集结束后（auto_return）只保留最短路径返程动作。"""
-        observation = _normalized(observation)
+        observation = _normalized(observation, self.config)
         position, speed = observation["uav_pos"], observation["uav_speed"]
+        if self.config.motion_model == "continuous":
+            return continuous_action_mask(position, observation["uav_velocity"], self.config,
+                                          observation["sensing_complete"] or observation["sensing_failed"])
         grid = self.config.grid_size
         if self.config.auto_return and (observation["sensing_complete"] or observation["sensing_failed"]):
             goal = observation["uav_goal"]
@@ -71,12 +76,14 @@ class Policy:
                            for action in range(len(ACTIONS))], dtype=bool)
 
     def act(self, observation: dict) -> int:
-        observation = _normalized(observation)
+        observation = _normalized(observation, self.config)
         return self.agent.choose_action(observation, epsilon=0.0, mask=self.valid_mask(observation))
 
-    def next_state(self, observation: dict, action: int) -> tuple[tuple[int, int], int]:
-        """执行动作后的网格位置和速度档（出界则原地不动），供仿真端换算成飞行指令。"""
-        observation = _normalized(observation)
+    def next_state(self, observation: dict, action: int):
+        """预测下一步位置，格点返回速度档，连续模式返回速度向量 (m/s)。"""
+        observation = _normalized(observation, self.config)
+        if self.config.motion_model == "continuous":
+            return preview_uav(observation["uav_pos"], observation["uav_velocity"], action, self.config)[:2]
         position, speed, _ = preview_move(observation["uav_pos"], observation["uav_speed"], action,
                                           self.config.grid_size)
         return tuple(position), speed
@@ -91,33 +98,42 @@ class ObservationBuilder:
 
     def __init__(self, config):
         self.config = config
-        self.reports: dict[int, tuple[int, int]] = {}
+        self.reports: dict[int, tuple[float, float]] = {}
+        self.number = float if config.motion_model == "continuous" else int
 
     def report(self, report_time: int, car_pos) -> None:
-        self.reports[int(report_time)] = tuple(int(v) for v in car_pos)
+        self.reports[int(report_time)] = tuple(map(self.number, car_pos))
 
-    def build(self, time: int, uav_pos, uav_speed: int, sensing_progress: int,
-              sensing_complete: bool, sensing_failed: bool = False) -> dict:
+    def build(self, time: int, uav_pos, uav_speed: float, sensing_progress: float,
+              sensing_complete: bool, sensing_failed: bool = False, *, uav_velocity=None) -> dict:
         history = tuple((t, self.reports[t]) for t in sorted(self.reports) if t <= time)
         latest = history[-1][0] if history else None
         car_pos = history[-1][1] if history else None
-        return {
-            "uav_pos": tuple(int(v) for v in uav_pos), "uav_speed": int(uav_speed),
+        observation = {
+            "uav_pos": tuple(map(self.number, uav_pos)), "uav_speed": self.number(uav_speed),
             "uav_goal": tuple(self.config.uav_goal),
             "car_pos": car_pos, "car_history": history, "time": int(time),
-            "sensing_progress": int(sensing_progress), "sensing_complete": bool(sensing_complete),
+            "sensing_progress": self.number(sensing_progress), "sensing_complete": bool(sensing_complete),
             "sensing_failed": bool(sensing_failed),
             "observation_age": time - latest if latest is not None else 0,
             "has_observation": latest is not None,
         }
+        if self.config.motion_model == "continuous":
+            if uav_velocity is None or len(uav_velocity) != 2:
+                raise ValueError("连续模式需要 uav_velocity=(vx, vy)，单位 m/s")
+            observation["uav_velocity"] = tuple(map(float, uav_velocity))
+            observation["uav_speed"] = math.hypot(*uav_velocity)
+        return observation
 
 
-def _normalized(observation: dict) -> dict:
+def _normalized(observation: dict, config) -> dict:
     missing = [key for key in REQUIRED_KEYS if key not in observation]
+    if config.motion_model == "continuous" and "uav_velocity" not in observation:
+        missing.append("uav_velocity")
     if missing:
         raise KeyError(f"观测缺少字段 {missing}")
     result = dict(observation)
     for key in ("uav_pos", "uav_goal", "car_pos"):
         if result[key] is not None:
-            result[key] = tuple(int(v) for v in result[key])
+            result[key] = tuple(map(float if config.motion_model == "continuous" else int, result[key]))
     return result

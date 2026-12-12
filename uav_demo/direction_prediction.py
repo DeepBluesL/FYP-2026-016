@@ -14,6 +14,7 @@ import torch
 from torch import nn
 
 from .point_selection import POINT_RULES, point_positions
+from .prediction import validate_prediction_model
 from .vehicle import DIRECTIONS, generate_vehicle_trajectory
 
 
@@ -38,6 +39,7 @@ def legal_directions(positions, grid_size: int) -> np.ndarray:
 
 def route_examples(config, seeds) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """每条路线一个样本：各时刻输入 [T, 4]、下一步方向序号 [T]、下一步合法方向 [T, 4]。"""
+    validate_prediction_model(config, "direction")
     inputs, targets, legal = [], [], []
     for seed in seeds:
         route, _ = generate_vehicle_trajectory(config, np.random.default_rng(seed))

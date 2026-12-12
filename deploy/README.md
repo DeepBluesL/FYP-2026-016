@@ -1,5 +1,37 @@
 # 仿真平台接入说明
 
+## 连续运动与 ProjectAirSim
+
+先按 [连续训练示例](../README.zh-CN.md#连续运动与转弯惯性) 生成连续模式权重。从 FYP 根目录运行以下命令，先核对部署接口与训练环境的动作和掩码。此步无需安装模拟器。
+
+```powershell
+$model = "outputs/continuous_reference/dqn/best_model.pt"
+python deploy/check.py --checkpoint $model --episodes 50
+```
+
+要接入 Unreal，将 ProjectAirSim 与 FYP 放在同一个父目录。用本地 SDK 校验 `Drone1` 和 `Rover1` 的联合场景。如果环境中已有 SDK，可跳过安装。
+
+```powershell
+python -m pip install -e ../ProjectAirSim/client/python/projectairsim
+python -m deploy.continuous_airsim --checkpoint $model --prepare-only --output-dir outputs/continuous_reference/airsim
+```
+
+使用[道路场景](../README.zh-CN.md#复现短训练与配对测试)生成的权重时，将 `$model` 改为对应的 `best_model.pt`。脚本会读取权重中的地图比例和决策周期。道路场景需要覆盖 245 × 245 米的空地，车辆沿参考路线行驶，脚本不会在 Unreal 中创建道路或建筑。
+
+启动带 ProjectAirSim 插件的 Unreal 场景并进入运行状态。确认地图中有足够大的平坦空地，再执行以下命令。脚本会加载联合场景，接管模拟器中的两台机器人，执行一次任务并保存回放。
+
+```powershell
+python -m deploy.continuous_airsim --checkpoint $model --seed 3000000 --origin -500 0 --altitude 10 --output-dir outputs/continuous_reference/airsim
+python -m uav_demo.visualization --episode outputs/continuous_reference/airsim/episode.json
+```
+
+- `--origin` 是地图左下角的北、东坐标（米）。FYP 的 x 朝东、y 朝北，默认飞行高度对应 NED 的 z = −10 m。示例机器人配置从 `--config-dir` 读取，默认使用相邻 ProjectAirSim 仓库下的 `client/python/example_user_scripts/sim_config`。
+- 时钟每次递进 1 ms，每个物理子步必须是整数毫秒。无人机接收定高速度指令，小车接收油门、前轮转向和刹车指令。控制器只把本地路线用作车辆参考，每个子步都用模拟器回读位置计分。车辆位置按训练延迟送给策略。
+- 自行接入时，`ObservationBuilder.build(..., uav_velocity=(vx, vy))` 的速度单位为 m/s，位置和采集进度保留小数。`Policy.next_state` 给出本地模型预测，实际任务更新使用 `start_measured` 和 `step(..., measurements=...)`。
+- 已离线检查 SDK 场景加载、指令参数、坐标变换和延迟计分。Unreal 联机效果仍需验证，尤其是地面高度、油门与转角响应、定高控制和时钟同步。下方的格点换算关系只适用于原模型。
+
+## 原格点模型
+
 训练好的策略：DQN + 匀速预测规则先验（b = 0.1）+ 简化奖励，随机车辆路线，采完自动返程。
 每个延迟一个模型：`models/d4.pt`、`models/d6.pt`、`models/d8.pt`（各约 330 KB）。
 

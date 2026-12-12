@@ -1,7 +1,6 @@
 """学习运动模型驱动的预测拦截控制器；不是 DQN，也不访问真实未来。
 
-先用车辆预测概率均值选择可提前抵达的整数会合点，保持该点等待；
-接触后用最小必要位移维持感知，采集成功或失败后再导航至 UAV 终点。
+格点模式选择可提前抵达的整数会合点，连续模式根据速度和预测轨迹滚动选点。
 """
 
 from __future__ import annotations
@@ -13,14 +12,14 @@ from .environment import (
     ACTIONS, preview_move,
 )
 from .prediction import forecast_vehicle
-from .planner import minimum_travel_steps
+from .planner import choose_continuous_action, continuous_intercept, minimum_travel_steps
 
 
 class PredictivePlanner:
     """以学得的车辆预测为模型的滚动规划，明确区分于端到端 RL 策略。
 
     ``target`` 为当前承诺的会合点，``target_time`` 为预计首次接触时刻。
-    保持目标是为了真正提前到达并等待，避免每步重算变成追逐移动预测点。
+    格点模式保持目标以提前到达并等待。连续模式每步根据实时速度重新规划。
     """
 
     def __init__(self, motion_predictor, config: EnvConfig, horizon: int = 30,
@@ -37,7 +36,7 @@ class PredictivePlanner:
         self.reset()
 
     def reset(self) -> None:
-        self.target: tuple[int, int] | None = None
+        self.target: tuple[float, float] | None = None
         self.target_time: int | None = None
         self._last_time: int | None = None
         self.last_predictions = None
@@ -108,19 +107,22 @@ class PredictivePlanner:
             self.reset()
         self._last_time = time
 
-        candidates = []
-        for action in np.flatnonzero(mask):
-            position, _, invalid = preview_move(
-                uav, state["uav_speed"], int(action), config.grid_size
-            )
-            if not invalid:
-                candidates.append((int(action), position))
-
-        if not candidates:
-            raise ValueError("mask 没有留下地图内的合法动作")
+        continuous = config.motion_model == "continuous"
+        if not continuous:
+            candidates = []
+            for action in np.flatnonzero(mask):
+                position, _, invalid = preview_move(
+                    uav, state["uav_speed"], int(action), config.grid_size
+                )
+                if not invalid:
+                    candidates.append((int(action), position))
+            if not candidates:
+                raise ValueError("mask 没有留下地图内的合法动作")
 
         if (state["sensing_complete"] or state["sensing_failed"]):
             self.target, self.target_time = goal, None
+            if continuous:
+                return choose_continuous_action(uav, state["uav_velocity"], goal, mask, config)
             return self._toward(candidates, goal)
 
         if not state["has_observation"]:
@@ -136,6 +138,13 @@ class PredictivePlanner:
                 steps=range(self.horizon + config.sensing_steps),
             )
         self.last_predictions = predictions.copy()
+        if continuous:
+            self.target, offset, speed = continuous_intercept(
+                uav, state["uav_velocity"], predictions[:self.horizon + 1], config
+            )
+            self.target_time = time + offset
+            return choose_continuous_action(uav, state["uav_velocity"], self.target, mask, config, speed)
+
         estimated_car = predictions[0]
         forecast = predictions[1:]
 

@@ -157,8 +157,11 @@ class PPOAgent(ObservationAgent):
         return metrics
 
     def save(self, path, env_config):
+        if self.env_config != env_config:
+            raise ValueError("PPO 训练环境与保存配置不一致。")
         torch.save({
-            "algorithm": "ppo", "format_version": 2, "parameter_counts": self.parameter_counts(), "actions": ACTIONS, "observation_size": self.observation_size,
+            "algorithm": "ppo", "format_version": 3 if env_config.motion_model == "continuous" else 2,
+            "parameter_counts": self.parameter_counts(), "actions": ACTIONS, "observation_size": self.observation_size,
             "env_config": asdict(env_config), "train_config": asdict(self.config),
             "run_metadata": self.run_metadata,
             "model": self.model.state_dict(), "environment_steps": self.environment_steps,
@@ -172,8 +175,11 @@ class PPOAgent(ObservationAgent):
         if saved.get("algorithm") != "ppo" or saved.get("actions") != ACTIONS:
             raise ValueError("请选择与当前动作定义匹配的 PPO checkpoint")
         env_config = EnvConfig(**saved["env_config"])
+        version = saved.get("format_version", 1)
+        if version not in (1, 2, 3) or (version == 3) != (env_config.motion_model == "continuous"):
+            raise ValueError("PPO 模型版本与环境运动模型不匹配，请重新训练。")
         config = TrainConfig(**{**saved["train_config"], "device": device, "prediction_device": device})
-        if saved.get("format_version", 1) == 1:
+        if version == 1:
             config.hidden_sizes = (64, 64)
             config.activation = "tanh"
         predictor = restore_predictor(saved["motion_predictor"], device)

@@ -4,10 +4,12 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
-from uav_demo.config import EnvConfig
+from uav_demo.config import EnvConfig, add_motion_arguments, motion_kwargs
+from uav_demo.dynamics import preview_uav
 from uav_demo.environment import (
     GridWorldEnv, preview_move,
 )
+from uav_demo.planner import choose_continuous_action
 
 
 def choose_action(observation, config, mask):
@@ -21,17 +23,22 @@ def choose_action(observation, config, mask):
         if (state["sensing_complete"] or state["sensing_failed"])
         else state["car_pos"]
     )
+    continuous = config.motion_model == "continuous"
+    if continuous and (state["sensing_complete"] or state["sensing_failed"]):
+        return choose_continuous_action(state["uav_pos"], state["uav_velocity"], target, mask, config)
 
     best_action, best_distance = 0, float("inf")
 
-    # 枚举现有 17 个动作：悬停 + 八方向 × 步长 1/2。
+    # 追车时只比较下一步离最近报告的位置多远，不预测车辆运动。
     for action in np.flatnonzero(mask):
-        position, _, invalid = preview_move(
-            state["uav_pos"],
-            state["uav_speed"],
-            int(action),
-            config.grid_size,
-        )
+        if continuous:
+            position, _, invalid = preview_uav(
+                state["uav_pos"], state["uav_velocity"], int(action), config
+            )
+        else:
+            position, _, invalid = preview_move(
+                state["uav_pos"], state["uav_speed"], int(action), config.grid_size
+            )
         if invalid:
             continue
 
@@ -52,10 +59,12 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/simple_pursuit"))
     parser.add_argument("--sensing-mode", choices=("consecutive", "cumulative"), default="consecutive")
     parser.add_argument("--observation-delay", type=int, default=0)
+    add_motion_arguments(parser)
     args = parser.parse_args()
     config = EnvConfig(
         sensing_mode=args.sensing_mode,
         observation_delay=args.observation_delay,
+        **motion_kwargs(args),
     )
     env = GridWorldEnv(config)
     observation, info = env.reset(seed=args.seed)
